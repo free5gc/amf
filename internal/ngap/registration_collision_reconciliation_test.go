@@ -181,8 +181,8 @@ func TestAuthenticatedInitialRegistrationCollision(t *testing.T) {
 	}
 }
 
-// Hold the earlier registration inside PCF Create, including a registration
-// started directly on the stored context, outside continueOnStoredContext.
+// Hold the earlier registration inside PCF Create or its failed-registration
+// UECM cleanup, on both the direct and reconciled entry paths.
 func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(t *testing.T) {
 	previousConfig := factory.AmfConfig
 	factory.AmfConfig = &factory.Config{Configuration: &factory.Configuration{}}
@@ -190,12 +190,21 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 	_, err := consumer.NewConsumer(nil)
 	require.NoError(t, err)
 	const access = models.AccessType_3_GPP_ACCESS
-	for _, direct := range []bool{true, false} {
+	for _, scenario := range []struct {
+		name   string
+		direct bool
+		fail   bool
+	}{
+		{name: "direct", direct: true},
+		{name: "reconciled"},
+		{name: "direct failure", direct: true, fail: true},
+		{name: "reconciled failure", fail: true},
+	} {
 		for _, identical := range []bool{true, false} {
-			name := "reconciled"
-			if direct {
-				name = "direct"
+			if scenario.fail && identical {
+				continue // The valid new request differs from the rejected request.
 			}
+			name := scenario.name
 			if identical {
 				name += "/identical"
 			} else {
@@ -212,7 +221,15 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				var unblock sync.Once
 				var creates atomic.Int32
 				peers.beforePolicyCreate = func() {
-					if creates.Add(1) == 1 {
+					if creates.Add(1) == 1 && !scenario.fail {
+						close(entered)
+						<-release
+					}
+				}
+				if scenario.fail {
+					stored.UeCmRegistered[access] = true
+					stored.NudmUECMUri = peers.URL
+					peers.beforeUECMDeregistration = func() {
 						close(entered)
 						<-release
 					}
@@ -239,8 +256,11 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				})
 				request := unverifiedRegistrationRequest(ie.RegType_InitialReg, bindingSuci)
 				request.PDUSessStatus = nil
+				if scenario.fail {
+					request.Capability5GMM = nil // Rejected after successful authentication and SMC.
+				}
 				older := newAir(t, access)
-				if direct {
+				if scenario.direct {
 					request.MobileId5GS = &bindingGuti
 					older.initialUEMessage(bindingNas(t, request, "valid"), bindingFiveGSTmsi, false)
 					require.Same(t, stored, older.ranUe.GetAmfUe())
@@ -261,7 +281,7 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				select {
 				case <-entered:
 				case <-time.After(5 * time.Second):
-					t.Fatal("earlier registration did not reach PCF")
+					t.Fatal("earlier registration did not reach the blocked NF call")
 				}
 
 				// NF I/O must leave the general UE lock available, on both entry paths.
@@ -270,10 +290,10 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				select {
 				case <-lockDone:
 				case <-time.After(time.Second):
-					t.Fatal("PCF call holds the general UE lock")
+					t.Fatal("NF call holds the general UE lock")
 				}
 				next := unverifiedRegistrationRequest(ie.RegType_InitialReg, bindingSuci)
-				if direct {
+				if scenario.direct {
 					next.MobileId5GS = &bindingGuti
 				}
 				next.PDUSessStatus = nil
@@ -289,7 +309,11 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 					t.Fatal("new registration overtook the blocked earlier registration")
 				case <-time.After(50 * time.Millisecond):
 				}
-				require.EqualValues(t, 1, creates.Load())
+				if scenario.fail {
+					require.Zero(t, creates.Load(), "new registration must wait for failure cleanup")
+				} else {
+					require.EqualValues(t, 1, creates.Load())
+				}
 				// Waiting for registration execution must also leave Lock available.
 				require.True(t, stored.Lock.TryLock())
 				stored.Lock.Unlock()
@@ -306,14 +330,21 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				}
 				_, oldMessages := older.sent()
 				_, newMessages := newer.sent()
-				require.Len(t, oldMessages, 1, "earlier Accept must be sent before replacing the connection")
+				require.Len(t, oldMessages, 1, "earlier response must be sent before replacing the connection")
 				require.Len(t, newMessages, 1, "new connection must receive exactly one Accept")
-				oldAccept := oldMessages[0].(*nas_message.RegAccept)
-				newAccept := newMessages[0].(*nas_message.RegAccept)
-				if identical {
+				newAccept, ok := newMessages[0].(*nas_message.RegAccept)
+				require.True(t, ok)
+				if scenario.fail {
+					reject, ok := oldMessages[0].(*nas_message.RegRej)
+					require.True(t, ok)
+					require.Equal(t, ie.Cause5GMM_ProtError, reject.Cause5GMM.Value)
+					require.EqualValues(t, 1, creates.Load(), "only the valid new registration creates a policy")
+				} else if identical {
+					oldAccept := oldMessages[0].(*nas_message.RegAccept)
 					require.EqualValues(t, 1, creates.Load())
 					require.Equal(t, oldAccept.GUTI5G.GUTIStr(), newAccept.GUTI5G.GUTIStr())
 				} else {
+					oldAccept := oldMessages[0].(*nas_message.RegAccept)
 					require.EqualValues(t, 2, creates.Load())
 					require.NotEqual(t, oldAccept.GUTI5G.GUTIStr(), newAccept.GUTI5G.GUTIStr())
 				}
