@@ -517,10 +517,10 @@ func runInitialRegistration(state *fsm.State, ue *context.AmfUe, accessType mode
 	}
 	if err := HandleInitialRegistration(ue, accessType); err != nil {
 		logger.GmmLog.Errorln(err)
-		if err := GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
+		if failErr := GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
 			ArgAmfUe: ue, ArgAccessType: accessType,
-		}, logger.GmmLog); err != nil {
-			logger.GmmLog.Errorln(err)
+		}, logger.GmmLog); failErr != nil {
+			logger.GmmLog.Errorln(failErr)
 		}
 	}
 }

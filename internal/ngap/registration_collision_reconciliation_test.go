@@ -286,7 +286,11 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 
 				// NF I/O must leave the general UE lock available, on both entry paths.
 				lockDone := make(chan struct{})
-				go func() { stored.Lock.Lock(); stored.Lock.Unlock(); close(lockDone) }()
+				go func() {
+					stored.Lock.Lock()
+					defer stored.Lock.Unlock()
+					close(lockDone)
+				}()
 				select {
 				case <-lockDone:
 				case <-time.After(time.Second):
@@ -335,8 +339,8 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				newAccept, ok := newMessages[0].(*nas_message.RegAccept)
 				require.True(t, ok)
 				if scenario.fail {
-					reject, ok := oldMessages[0].(*nas_message.RegRej)
-					require.True(t, ok)
+					reject, rejectOK := oldMessages[0].(*nas_message.RegRej)
+					require.True(t, rejectOK)
 					require.Equal(t, ie.Cause5GMM_ProtError, reject.Cause5GMM.Value)
 					require.EqualValues(t, 1, creates.Load(), "only the valid new registration creates a policy")
 				} else if identical {
