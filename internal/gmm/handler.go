@@ -808,8 +808,17 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	if storedUe == ue {
 		return false
 	}
+	// Finish an executing registration before examining its progress. In particular,
+	// a PCF response must not send an old Accept after this connection takes over.
+	storedUe.RegistrationMu.Lock()
+	defer storedUe.RegistrationMu.Unlock()
 	storedUe.Lock.Lock()
-	defer storedUe.Lock.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			storedUe.Lock.Unlock()
+		}
+	}()
 	state := storedUe.State[anType]
 	if state.Is(context.Deregistered) && ue.RegistrationType5GS != ie.RegType_InitialReg {
 		// As HandleRegistrationRequest answers on the stored context.
@@ -886,6 +895,8 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	leaveContextSetup()
 	ue.Remove()
 	gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(storedUe, ranUe)
+	storedUe.Lock.Unlock()
+	locked = false
 	if sameRequest {
 		// TS 24.501 5.5.1.2.8 d)2), e)2): Resend Accept without increasing retries, or continue the earlier registration.
 		if resendAccept != nil {
@@ -909,14 +920,17 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	}
 	// Authentication and security mode control are skipped: the security context is valid.
 	if err := GmmFSM.SendEvent(state, StartAuthEvent, fsm.ArgsType{
-		ArgAmfUe:      storedUe,
-		ArgAccessType: anType,
+		ArgAmfUe:              storedUe,
+		ArgAccessType:         anType,
+		argRegistrationLocked: storedUe,
 	}, logger.GmmLog); err != nil {
 		storedUe.GmmLog.Errorln(err)
 	}
 	return true
 }
 
+// HandleInitialRegistration runs with RegistrationMu held, without holding the
+// general UE lock across external NF calls.
 func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) error {
 	ue.GmmLog.Infoln("Handle InitialRegistration")
 

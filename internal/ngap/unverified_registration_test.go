@@ -43,9 +43,10 @@ var (
 // Its AUSF runs 5G AKA with one fixed vector: a UE that answers with akaResStar authenticates as supi.
 type corePeers struct {
 	*httptest.Server
-	supi     string
-	mu       sync.Mutex
-	requests []string
+	supi               string
+	mu                 sync.Mutex
+	requests           []string
+	beforePolicyCreate func()
 }
 
 func newCorePeers(t *testing.T, supi string) *corePeers {
@@ -85,6 +86,9 @@ func newCorePeers(t *testing.T, supi string) *corePeers {
 			body = `{"authResult":"AUTHENTICATION_SUCCESS","supi":"` + peers.supi + `","kseaf":"` +
 				strings.Repeat("33", 32) + `"}`
 		case r.Method == http.MethodPost && r.URL.Path == "/npcf-am-policy-control/v1/policies":
+			if peers.beforePolicyCreate != nil {
+				peers.beforePolicyCreate()
+			}
 			status = http.StatusCreated
 			w.Header().Set("Location", peers.URL+"/npcf-am-policy-control/v1/policies/polassoc-new")
 			body = `{"suppFeat":"0"}`

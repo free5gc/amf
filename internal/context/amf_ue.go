@@ -211,6 +211,9 @@ type AmfUe struct {
 	// attach replaces a RanUe, the stop of the 5GMM timers, which does no I/O),
 	// never across NGAP or SBI I/O.
 	RanUeMu sync.RWMutex
+	// RegistrationMu serializes registration execution and authenticated connection
+	// reconciliation. Acquire it before Lock; never wait for it while holding Lock.
+	RegistrationMu sync.Mutex
 	// timerMu serializes the T3513..T3570 fields above.  A timer is started by
 	// a NAS/NGAP procedure, stopped by another procedure or a release, and
 	// cleared by its own goroutine, each on a different goroutine.  Only the
