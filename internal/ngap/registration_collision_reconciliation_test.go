@@ -54,6 +54,7 @@ func TestAuthenticatedInitialRegistrationCollision(t *testing.T) {
 			timer := factory.TimerValue{Enable: !scenario.withoutTimer, ExpireTime: time.Hour, MaxRetryTimes: 4}
 			self.T3550Cfg, self.T3570Cfg = timer, timer
 			stored := registeredVictim(t, peers)
+			stored.NetworkSlicingSubscriptionChanged = true
 			if scenario.beforeAccept {
 				stored.Pei = ""
 			}
@@ -86,6 +87,7 @@ func TestAuthenticatedInitialRegistrationCollision(t *testing.T) {
 				require.Equal(t, ie.IdType_5GS_IMEI, stored.RequestIdentityType)
 			} else {
 				require.IsType(t, &nas_message.RegAccept{}, firstMessages[0])
+				require.NotNil(t, firstMessages[0].(*nas_message.RegAccept).NwSlicingInd)
 			}
 			originalGuti, originalKeys := stored.GetGuti(), stored.KnasInt
 			initialRequests := len(peers.beyondAuthentication())
@@ -159,6 +161,7 @@ func TestAuthenticatedInitialRegistrationCollision(t *testing.T) {
 				_, messages = newer.sent()
 				require.Len(t, messages, 1)
 			} else if scenario.identical {
+				require.Equal(t, firstMessages[0], messages[0], "duplicate request must preserve all Accept IEs")
 				require.Equal(t, originalGuti, stored.GetGuti(), "resending Accept must keep its GUTI")
 				require.Equal(t, initialRequests, len(peers.beyondAuthentication()),
 					"duplicate request must not rerun registration")

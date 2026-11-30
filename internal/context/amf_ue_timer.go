@@ -208,7 +208,6 @@ func (ue *AmfUe) RegistrationAcceptResend() (func(int32), int32) {
 // progress, ends the paging procedure.  A Registration Accept sent without
 // T3550 is no longer resent either.
 func (ue *AmfUe) StopAll5GSMMTimers() {
-	ue.SetRegistrationAcceptResend(nil)
 	if timer := ue.takeTimer(&ue.T3513); timer != nil {
 		timer.Stop()
 		if ue.OnGoing(models.AccessType_3_GPP_ACCESS).Procedure == OnGoingProcedurePaging {

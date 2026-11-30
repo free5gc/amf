@@ -678,14 +678,14 @@ func SendRegistrationAccept(
 	cxtList *ngapType.PDUSessionResourceSetupListCxtReq,
 ) {
 	sendRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause,
-		cxtList, true, 0)
+		cxtList, nil, 0)
 }
 
 func sendRegistrationAccept(
 	amfUe *context.AmfUe, anType models.AccessType,
 	pDUSessionStatus *[16]bool, reactivationResult *[16]bool,
 	errPduSessionId, errCause []uint8, cxtList *ngapType.PDUSessionResourceSetupListCxtReq,
-	allocateGuti bool, retries int32,
+	savedAccept *nas_message.RegAccept, retries int32,
 ) {
 	isNasMsgSent := false
 	additionalCause := getErrCauseSingleStr(errCause)
@@ -704,22 +704,26 @@ func sendRegistrationAccept(
 	}
 	amfUe.GmmLog.Info("Send Registration Accept")
 
-	usedGuti := ""
-	if req := amfUe.RegistrationRequest; req != nil && req.MobileId5GS != nil &&
-		req.MobileId5GS.TypeOfId == ie.IdType_5GS_GUTI {
-		usedGuti = req.MobileId5GS.GUTIStr()
-	}
-	if allocateGuti {
+	if savedAccept == nil {
+		usedGuti := ""
+		if req := amfUe.RegistrationRequest; req != nil && req.MobileId5GS != nil &&
+			req.MobileId5GS.TypeOfId == ie.IdType_5GS_GUTI {
+			usedGuti = req.MobileId5GS.GUTIStr()
+		}
 		context.GetSelf().ReallocateGuti(amfUe, usedGuti)
+		var buildErr error
+		savedAccept, buildErr = registrationAccept(amfUe, anType,
+			pDUSessionStatus, reactivationResult, errPduSessionId, errCause)
+		if buildErr != nil {
+			additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
+			amfUe.GmmLog.Error(buildErr.Error())
+			return
+		}
 	}
 
-	msg, err := registrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause)
-	if err != nil {
-		additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
-		amfUe.GmmLog.Error(err.Error())
-		return
-	}
-	nasMsg, err := nas_security.Encode(amfUe, msg, anType, protectedAndCiphered)
+	// Preserve the original Accept IEs, including indications consumed by the
+	// builder, while protecting each authenticated resend with the current keys/count.
+	nasMsg, err := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
 	if err != nil {
 		additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
 		amfUe.GmmLog.Error(err.Error())
@@ -731,7 +735,7 @@ func sendRegistrationAccept(
 		// Rebuild under the authenticated connection's keys and NAS COUNT; keep
 		// the GUTI and the policy/session decisions of the original accept.
 		sendRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause,
-			cxtList, false, retryCount)
+			cxtList, savedAccept, retryCount)
 	})
 	if anType == models.AccessType_NON_3_GPP_ACCESS {
 		amfUe.RegistrationAcceptForNon3GPPAccess = nasMsg
@@ -756,7 +760,7 @@ func sendRegistrationAccept(
 				defer nasMetrics.IncrMetricsSentNasMsgs(
 					nasMetrics.REGISTRATION_ACCEPT_TIMER, &isRetransmitted, 0, &timerAdditionalCause)
 				// TS 24.501 4.4.3.1: a retransmission is protected under the next NAS COUNT
-				retransmission, errEncode := nas_security.Encode(amfUe, msg, anType, protectedAndCiphered)
+				retransmission, errEncode := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
 				if errEncode != nil {
 					timerAdditionalCause = nasMetrics.NAS_MSG_BUILD_ERR
 					amfUe.GmmLog.Error(errEncode.Error())
