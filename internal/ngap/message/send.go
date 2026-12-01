@@ -650,11 +650,12 @@ a Nsmf_PDUSession_CreateSMContext Response(N2 SM Information (PDU Session ID, ca
 // sourceToTargetTransparentContainer is received from S-RAN
 // nsci: new security context indicator, if amfUe has updated security context, set nsci to true, otherwise set to false
 // N2 handover in same AMF
+// It reports whether the HANDOVER REQUEST was sent.
 func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, targetTai models.Tai,
 	cause ngapType.Cause,
 	pduSessionResourceSetupListHOReq ngapType.PDUSessionResourceSetupListHOReq,
 	sourceToTargetTransparentContainer ngapType.SourceToTargetTransparentContainer, nsci bool,
-) {
+) bool {
 	isHoReqSent := false
 	additionalCause := ""
 	defer ngap_metrics.IncrMetricsSentMsg(ngap_metrics.HANDOVER_REQUEST, &isHoReqSent, cause, &additionalCause)
@@ -674,7 +675,7 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, tar
 	if sourceUe == nil {
 		additionalCause = ngap_metrics.SOURCE_UE_NIL_ERR
 		logger.NgapLog.Error("sourceUe is nil")
-		return
+		return false
 	}
 
 	sourceUe.Log.Info("Send Handover Request")
@@ -683,30 +684,30 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, tar
 	if amfUe == nil {
 		additionalCause = ngap_metrics.AMF_UE_NIL_ERR
 		sourceUe.Log.Error("amfUe is nil")
-		return
+		return false
 	}
 	if targetRan == nil {
 		additionalCause = ngap_metrics.TARGET_RAN_NIL_ERR
 		sourceUe.Log.Error("targetRan is nil")
-		return
+		return false
 	}
 
 	if sourceUe.TargetUe != nil {
 		additionalCause = ngap_metrics.HANDOVER_REQUIRED_DUP_ERR
 		sourceUe.Log.Error("Handover Required Duplicated")
-		return
+		return false
 	}
 
 	if len(pduSessionResourceSetupListHOReq.List) > context.MaxNumOfPDUSessions {
 		additionalCause = ngap_metrics.PDU_LIST_OOR_ERR
 		sourceUe.Log.Error("Pdu List out of range")
-		return
+		return false
 	}
 
 	if len(sourceToTargetTransparentContainer.Value) == 0 {
 		additionalCause = ngap_metrics.SRC_TO_TARGET_TRANSPARENT_CONTAINER_NIL_ERR
 		sourceUe.Log.Error("Source To Target TransparentContainer is nil")
-		return
+		return false
 	}
 
 	var targetUe *context.RanUe
@@ -733,9 +734,10 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, tar
 	if err != nil {
 		additionalCause = ngap_metrics.NGAP_MSG_BUILD_ERR
 		sourceUe.Log.Errorf("Build HandoverRequest failed : %s", err.Error())
-		return
+		return false
 	}
 	isHoReqSent, additionalCause = SendToRanUe(targetUe, pkt)
+	return isHoReqSent
 }
 
 // pduSessionResourceSwitchedList: provided by AMF, and the transfer data is from SMF
