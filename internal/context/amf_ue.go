@@ -20,6 +20,7 @@ import (
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/fsm"
 	"github.com/free5gc/util/idgenerator"
+	"github.com/free5gc/util/metrics/utils"
 	"github.com/free5gc/util/ueauth"
 )
 
@@ -1158,6 +1159,10 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 // StoreSmContext stores the session under pduSessionID, in place of any other one, and counts the change in the PDU
 // session metrics.
 func (ue *AmfUe) StoreSmContext(pduSessionID int32, smContext *SmContext) {
+	if !utils.IsBusinessMetricsEnabled() {
+		ue.SmContextList.Store(pduSessionID, smContext)
+		return
+	}
 	// Under RanUeMu, as releaseMetrics releases countedAs and the sessions under it: a session stored on a released
 	// UE is not counted, and one stored before is released.
 	ue.RanUeMu.RLock()

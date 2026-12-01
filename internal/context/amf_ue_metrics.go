@@ -6,6 +6,7 @@ import (
 	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/fsm"
+	"github.com/free5gc/util/metrics/utils"
 )
 
 // ueMetrics remembers how the business gauges count a UE on one access type. Each sync compares it with the UE's
@@ -67,13 +68,21 @@ func (ue *AmfUe) SetGmmStateLocked(anType models.AccessType, state fsm.StateType
 
 // SyncMetrics moves the gauges to the UE's real state.  The GMM state machine calls it on each state entry.
 func (ue *AmfUe) SyncMetrics() {
+	if !utils.IsBusinessMetricsEnabled() {
+		return
+	}
 	ue.RanUeMu.Lock()
 	defer ue.RanUeMu.Unlock()
 	ue.syncMetricsLocked()
 }
 
 // syncMetricsLocked syncs both access types: a GMM event can name another access type than the state it moves.
+// The business metrics are enabled at start, before any UE context exists, or never: when they are off, no UE is
+// counted and there is nothing to sync.
 func (ue *AmfUe) syncMetricsLocked() {
+	if !utils.IsBusinessMetricsEnabled() {
+		return
+	}
 	for anType, m := range ue.countedAs {
 		to := ueMetrics{gmmState: ue.State[anType].Current(), cmState: m.cmState}
 		if to.gmmState == Deregistered {
@@ -91,6 +100,9 @@ func (ue *AmfUe) syncMetricsLocked() {
 // syncN2HandoverMetricLocked counts the UE in the N2 handovers in progress while its ongoing procedure on anType is
 // an N2 handover.
 func (ue *AmfUe) syncN2HandoverMetricLocked(anType models.AccessType) {
+	if !utils.IsBusinessMetricsEnabled() {
+		return
+	}
 	onGoing := ue.onGoing[anType]
 	inHandover := onGoing != nil && onGoing.Procedure == OnGoingProcedureN2Handover
 	if ue.n2HandoverCounted == nil || inHandover == ue.n2HandoverCounted[anType] {
