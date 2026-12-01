@@ -45,38 +45,20 @@ func initCmStateGauge() {
 	}
 }
 
-func IncrUeCmConnectedStateGauge(accessType models.AccessType) {
+func IncrUeCmStateGauge(accessType models.AccessType, state string) {
 	if utils.IsBusinessMetricsEnabled() && IsUeCmMetricsEnabled() {
 		ueCmStateGauge.With(prometheus.Labels{
 			UE_CM_ACCESS_TYPE_LABEL: string(accessType),
-			UE_CM_STATE_LABEL:       UE_CM_CONNECTED_VALUE,
+			UE_CM_STATE_LABEL:       state,
 		}).Inc()
 	}
 }
 
-func IncrUeCmIdleStateGauge(accessType models.AccessType) {
+func DecrUeCmStateGauge(accessType models.AccessType, state string) {
 	if utils.IsBusinessMetricsEnabled() && IsUeCmMetricsEnabled() {
 		ueCmStateGauge.With(prometheus.Labels{
 			UE_CM_ACCESS_TYPE_LABEL: string(accessType),
-			UE_CM_STATE_LABEL:       UE_CM_IDLE_VALUE,
-		}).Inc()
-	}
-}
-
-func DecrUeCmIdleStateGauge(accessType models.AccessType) {
-	if utils.IsBusinessMetricsEnabled() && IsUeCmMetricsEnabled() {
-		ueCmStateGauge.With(prometheus.Labels{
-			UE_CM_ACCESS_TYPE_LABEL: string(accessType),
-			UE_CM_STATE_LABEL:       UE_CM_IDLE_VALUE,
-		}).Dec()
-	}
-}
-
-func DecrUeCmConnectedStateGauge(accessType models.AccessType) {
-	if utils.IsBusinessMetricsEnabled() && IsUeCmMetricsEnabled() {
-		ueCmStateGauge.With(prometheus.Labels{
-			UE_CM_ACCESS_TYPE_LABEL: string(accessType),
-			UE_CM_STATE_LABEL:       UE_CM_CONNECTED_VALUE,
+			UE_CM_STATE_LABEL:       state,
 		}).Dec()
 	}
 }

@@ -3,6 +3,7 @@ package context
 import (
 	"sync"
 
+	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/nas/message"
 	"github.com/free5gc/openapi/models"
 )
@@ -38,6 +39,9 @@ type SmContext struct {
 	ulNASTransport       *message.ULNASTransport
 	ulNASTransportAnType models.AccessType
 	duplicated           bool
+
+	// counted in the PDU session metrics, while stored in an AmfUe
+	counted bool
 }
 
 // ActivateUpCnx runs send, a request to the SMF that activates the user plane of the session at the
@@ -108,7 +112,29 @@ func (c *SmContext) AccessType() models.AccessType {
 func (c *SmContext) SetAccessType(accessType models.AccessType) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.counted && c.accessType != accessType {
+		business_metrics.DecrActivePduSession(string(c.accessType))
+		business_metrics.IncrActivePduSession(string(accessType))
+	}
 	c.accessType = accessType
+}
+
+func (c *SmContext) countPduSession() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.counted {
+		c.counted = true
+		business_metrics.IncrPduSessionEventCounter(string(c.accessType), business_metrics.PDU_SESSION_CREATION_EVENT)
+	}
+}
+
+func (c *SmContext) uncountPduSession() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.counted {
+		c.counted = false
+		business_metrics.IncrPduSessionEventCounter(string(c.accessType), business_metrics.PDU_SESSION_RELEASE_EVENT)
+	}
 }
 
 func (c *SmContext) Snssai() models.Snssai {

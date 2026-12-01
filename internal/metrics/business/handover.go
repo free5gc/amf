@@ -70,7 +70,7 @@ func GetHandoverHandlerMetrics(namespace string) []prometheus.Collector {
 	return collectors
 }
 
-func incrHoInProgressGauge(hoType string) {
+func IncrHoInProgressGauge(hoType string) {
 	if utils.IsBusinessMetricsEnabled() && IsHandoverMetricsEnabled() {
 		handoverInProgressGauge.With(prometheus.Labels{
 			HANDOVER_TYPE_LABEL: hoType,
@@ -78,7 +78,7 @@ func incrHoInProgressGauge(hoType string) {
 	}
 }
 
-func decrHoInProgressGauge(hoType string) {
+func DecrHoInProgressGauge(hoType string) {
 	if utils.IsBusinessMetricsEnabled() && IsHandoverMetricsEnabled() {
 		handoverInProgressGauge.With(prometheus.Labels{
 			HANDOVER_TYPE_LABEL: hoType,
@@ -110,13 +110,10 @@ func IncrHoEventCounter(handoverType string, handoverEvent string, handoverCause
 		}).Inc()
 
 		switch handoverEvent {
-		case HANDOVER_EVENT_ATTEMPT_VALUE:
-			incrHoInProgressGauge(handoverType)
 		case utils.FailureMetric:
 			fallthrough
 		case utils.SuccessMetric:
 			incrHoEventDurationCounter(handoverType, handoverEvent, hoStartTime)
-			decrHoInProgressGauge(handoverType)
 		}
 	}
 }

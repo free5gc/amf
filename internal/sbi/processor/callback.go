@@ -100,7 +100,7 @@ func (p *Processor) SmContextStatusNotifyProcedure(supi string, pduSessionID int
 			ue.ProducerLog.Infof("Release SmContext[%d] (Cause: %s)", pduSessionID,
 				smContextStatusNotification.StatusInfo.Cause)
 		}
-		ue.DeleteSmContext(pduSessionID, smContext.AccessType())
+		ue.DeleteSmContext(pduSessionID)
 		if initialRequest != nil {
 			// TS 29.502 5.2.2.3.11: once the SM context is deleted in the SMF, proceed with the
 			// "initial request" (TS 24.501 5.4.5.2.5 a) 12)). CreatePDUSession takes the UE lock,

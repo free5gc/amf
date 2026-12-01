@@ -157,7 +157,7 @@ func transport5GSMMessage(ue *context.AmfUe, anType models.AccessType,
 					smContext, &updateData, nil, nil)
 				if err != nil || errResponse != nil || problemDetail != nil {
 					ue.GmmLog.Errorf("Failed to update smContext, local release SmContext[%d]", pduSessionID)
-					ue.DeleteSmContext(pduSessionID, smContext.AccessType())
+					ue.DeleteSmContext(pduSessionID)
 					_, err = CreatePDUSession(ulNasTransport, ue, anType, pduSessionID, smMessage)
 					return err
 				} else if response != nil {
@@ -778,7 +778,7 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	namedUe := ue.AuthenticatingFor
 	ue.AuthenticatingFor = nil
 	// ue registers nothing itself. It leaves ContextSetup as a failed context setup does (it has no
-	// UECM registration to undo); otherwise the GMM state gauge would count it there for ever.
+	// UECM registration to undo).
 	leaveContextSetup := func() {
 		if err := GmmFSM.SendEvent(ue.State[anType], ContextSetupFailEvent, fsm.ArgsType{
 			ArgAmfUe:      ue,
