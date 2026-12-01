@@ -370,7 +370,13 @@ func (context *AMFContext) AddAmfUeToUePool(ue *AmfUe, supi string) {
 		logger.CtxLog.Errorf("Supi is nil")
 	}
 	ue.Supi = supi
-	context.UePool.Store(ue.Supi, ue)
+	if replaced, loaded := context.UePool.Swap(ue.Supi, ue); loaded {
+		// The replaced UE context is no longer found by its SUPI, and nothing removes it: it leaves the business
+		// metrics here, or it would stay counted for good.
+		if old, ok := replaced.(*AmfUe); ok && old != ue {
+			old.releaseMetrics()
+		}
+	}
 }
 
 func (context *AMFContext) NewAmfUe(supi string) *AmfUe {

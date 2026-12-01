@@ -619,15 +619,15 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 			switch accessType {
 			case ie.AccessType_3gpp:
 				amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
-				amfUe.State[models.AccessType_3_GPP_ACCESS].Set(context.Deregistered)
+				amfUe.SetGmmState(models.AccessType_3_GPP_ACCESS, context.Deregistered)
 			case ie.AccessType_Non3gpp:
 				amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
-				amfUe.State[models.AccessType_NON_3_GPP_ACCESS].Set(context.Deregistered)
+				amfUe.SetGmmState(models.AccessType_NON_3_GPP_ACCESS, context.Deregistered)
 			default:
 				amfUe.GmmLog.Warnln("UE accessType[3GPP] transfer to Deregistered state")
-				amfUe.State[models.AccessType_3_GPP_ACCESS].Set(context.Deregistered)
+				amfUe.SetGmmState(models.AccessType_3_GPP_ACCESS, context.Deregistered)
 				amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
-				amfUe.State[models.AccessType_NON_3_GPP_ACCESS].Set(context.Deregistered)
+				amfUe.SetGmmState(models.AccessType_NON_3_GPP_ACCESS, context.Deregistered)
 			}
 		})
 	}
@@ -728,7 +728,7 @@ func SendRegistrationAccept(
 				// procedure, enter 5GMM-REGISTERED and do not resend the Registration Accept
 				if abort() {
 					amfUe.GmmLog.Warnf("[NAS] UE Context released, abort retransmission of Registration Accept")
-					amfUe.State[anType].Set(context.Registered)
+					amfUe.SetGmmState(anType, context.Registered)
 					amfUe.ClearRegistrationRequestData(anType)
 				}
 			} else {
@@ -750,7 +750,7 @@ func SendRegistrationAccept(
 		}, func() {
 			amfUe.GmmLog.Warnf("T3550 Expires %d times, abort retransmission of Registration Accept", cfg.MaxRetryTimes)
 			// TS 24.501 5.5.1.2.8 case c, 5.5.1.3.8 case c
-			amfUe.State[anType].Set(context.Registered)
+			amfUe.SetGmmState(anType, context.Registered)
 			amfUe.ClearRegistrationRequestData(anType)
 		})
 	} else {
