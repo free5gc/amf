@@ -467,10 +467,19 @@ func (context *AMFContext) AmfRanFindByRanID(ranNodeID models.GlobalRanNodeId) (
 			return true
 		}
 
+		if amfRan.RanId.PlmnId == nil || ranNodeID.PlmnId == nil {
+			return true
+		}
+		if amfRan.RanId.PlmnId.Mcc != ranNodeID.PlmnId.Mcc ||
+			amfRan.RanId.PlmnId.Mnc != ranNodeID.PlmnId.Mnc {
+			return true
+		}
+
 		switch amfRan.RanPresent {
 		case RanPresentGNbId:
 			if amfRan.RanId.GNbId != nil && ranNodeID.GNbId != nil &&
-				amfRan.RanId.GNbId.GNBValue == ranNodeID.GNbId.GNBValue {
+				amfRan.RanId.GNbId.GNBValue == ranNodeID.GNbId.GNBValue &&
+				amfRan.RanId.GNbId.BitLength == ranNodeID.GNbId.BitLength {
 				ran = amfRan
 				ok = true
 				return false
