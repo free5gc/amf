@@ -188,6 +188,23 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 	onGoing := ue.OnGoing(anType)
 	// 4xx response cases
 	// TODO: Error Status 307, 403 in TS29.518 Table 6.1.3.5.3.1-3
+
+	var smInfo *models.Amf_Comm_N2SmInformation
+	if n2Info != nil {
+		if requestData.N2InfoContainer == nil ||
+			requestData.N2InfoContainer.SmInfo == nil ||
+			requestData.N2InfoContainer.SmInfo.N2InfoContent == nil {
+			problemDetails = &models.ProblemDetails{
+				Title:  "Malformed request syntax",
+				Status: http.StatusBadRequest,
+				Cause:  "MANDATORY_IE_MISSING",
+				Detail: "missing n2InfoContainer.smInfo.n2InfoContent for N2 SM information",
+			}
+			return nil, "", problemDetails, nil
+		}
+		smInfo = requestData.N2InfoContainer.SmInfo
+	}
+
 	switch onGoing.Procedure {
 	case context.OnGoingProcedurePaging:
 		if requestData.Ppi == 0 || (onGoing.Ppi != 0 && onGoing.Ppi <= requestData.Ppi) {
@@ -214,22 +231,6 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 			Cause:  "TEMPORARY_REJECT_HANDOVER_ONGOING",
 		}
 		return nil, "", nil, transferErr
-	}
-
-	var smInfo *models.Amf_Comm_N2SmInformation
-	if n2Info != nil {
-		if requestData.N2InfoContainer == nil ||
-			requestData.N2InfoContainer.SmInfo == nil ||
-			requestData.N2InfoContainer.SmInfo.N2InfoContent == nil {
-			problemDetails = &models.ProblemDetails{
-				Title:  "Malformed request syntax",
-				Status: http.StatusBadRequest,
-				Cause:  "MANDATORY_IE_MISSING",
-				Detail: "missing n2InfoContainer.smInfo.n2InfoContent for N2 SM information",
-			}
-			return nil, "", problemDetails, nil
-		}
-		smInfo = requestData.N2InfoContainer.SmInfo
 	}
 
 	// UE is CM-Connected
