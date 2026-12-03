@@ -193,14 +193,6 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 					logger.GmmLog.Errorln(errDereg)
 				}
 			} else {
-				// Resolve a subscriber discovered by Identity Response through the same
-				// post-authentication reconciliation as an initially known identity.
-				if amfUe.RegistrationType5GS == ie.RegType_InitialReg &&
-					msg.MobileId.TypeOfId == ie.IdType_5GS_SUCI {
-					if storedUe, ok := context.GetSelf().AmfUeFindBySuci(amfUe.GetSuci()); ok && storedUe != amfUe {
-						amfUe.AuthenticatingFor = storedUe
-					}
-				}
 				// update identity type used for reauthentication
 				amfUe.IdentityTypeUsedForRegistration = msg.MobileId.TypeOfId
 
@@ -391,6 +383,9 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		switch message := gmmMessage.(type) {
 		case *nas_message.RegReq:
 			amfUe.RegistrationRequest = message
+			if amfUe.AuthenticatingFor == nil {
+				amfUe.AuthenticatingFor = storedContextOfSubscriber(amfUe)
+			}
 			if amfUe.AuthenticatingFor != nil && continueOnStoredContext(amfUe, accessType) {
 				return
 			}
