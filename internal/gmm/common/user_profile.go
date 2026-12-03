@@ -56,7 +56,9 @@ func PurgeAmfUeSubscriberData(ue *context.AmfUe) {
 }
 
 func AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe *context.AmfUe, ranUe *context.RanUe) {
-	if oldRanUe := linkNewRanUe(amfUe, ranUe); oldRanUe != nil {
+	// An old RanUe that no longer points to amfUe was released by ClearHoldingRanUe, which leaves it in amfUe.RanUe:
+	// linkNewRanUe still replaces it, and it is not released a second time.
+	if oldRanUe := linkNewRanUe(amfUe, ranUe); oldRanUe != nil && oldRanUe.GetAmfUe() == amfUe {
 		oldRanUe.Log.Infof("Implicit Deregistration - RanUeNgapID[%d]", oldRanUe.RanUeNgapId)
 		oldRanUe.DetachAmfUe()
 		causeGroup := ngap_message.CauseChoiceRadioNetwork
