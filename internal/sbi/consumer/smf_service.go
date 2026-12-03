@@ -69,11 +69,6 @@ func (s *nsmfService) SelectSmf(
 	snssai models.Snssai,
 	dnn string,
 ) (*amf_context.SmContext, uint8, error) {
-	var (
-		smfID  string
-		smfUri string
-	)
-
 	ue.GmmLog.Infof("Select SMF [snssai: %+v, dnn: %+v]", snssai, dnn)
 
 	nrfUri := ue.ServingAMF().NrfUri // default NRF URI is pre-configured by AMF
@@ -139,10 +134,19 @@ func (s *nsmfService) SelectSmf(
 		return nil, ie.Cause5GMM_DNNNotSupportedOrNotSubscribedInTheSlice, err
 	}
 
-	if smf, uri := util.SelectNFService(result.NfInstances, models.Nrf_NFMgmt_ServiceName_NSMF_PDUSESSION); smf != nil {
-		smfID, smfUri = smf.NfInstanceId, uri
+	smf, smfUri := util.SelectNFService(
+		result.NfInstances,
+		models.Nrf_NFMgmt_ServiceName_NSMF_PDUSESSION,
+	)
+
+	// Per 3GPP TS 24.501 V18.11.1, clause 5.4.5.3.2,
+	// use 5GMM cause #90 when the N1 SM payload cannot be
+	// forwarded for reasons other than the specified DNN conditions.
+	if smf == nil || smfUri == "" || smf.NfInstanceId == "" {
+		return nil, ie.Cause5GMM_PayloadWasNotForwarded,
+			fmt.Errorf("no usable SMF nsmf-pdusession service found")
 	}
-	smContext.SetSmfID(smfID)
+	smContext.SetSmfID(smf.NfInstanceId)
 	smContext.SetSmfUri(smfUri)
 	return smContext, 0, nil
 }
