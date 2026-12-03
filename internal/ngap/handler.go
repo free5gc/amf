@@ -1452,6 +1452,8 @@ func handleHandoverNotifyMain(ran *context.AmfRan,
 		business_metrics.IncrHoEventCounter(business_metrics.HANDOVER_TYPE_NGAP_VALUE, utils.FailureMetric,
 			business_metrics.HANDOVER_AMF_UE_MISSING_ERR, targetUe.HandOverStartTime)
 		ran.Log.Error("AmfUe is nil")
+		// The AMF released this RanUe, e.g. a target after a failed or canceled handover: no handover is in progress.
+		sendHandoverNotifyNotCompatible(ran, targetUe)
 		return
 	}
 	// TS 23.502 4.9.1.3.3 steps 1-5: the target sends HANDOVER NOTIFY once the
@@ -2017,6 +2019,7 @@ func handleHandoverRequestAcknowledgeMain(ran *context.AmfRan,
 					Value: ngapType.CauseRadioNetworkPresentHoFailureInTarget5GCNgranNodeOrTargetSystem,
 				},
 			}
+			cancelHandoverPreparation(amfUe, targetUe, ran.AnType)
 			ngap_message.SendHandoverPreparationFailure(sourceUe, *cause, nil, nil)
 			hoFailCause = ngap.GetCauseErrorStr(cause)
 			return
@@ -2027,8 +2030,9 @@ func handleHandoverRequestAcknowledgeMain(ran *context.AmfRan,
 	}
 }
 
-// cancelHandoverPreparation cancels an N2 handover whose source connection is
-// gone or being released before the HANDOVER COMMAND, as for a HANDOVER CANCEL
+// cancelHandoverPreparation cancels an N2 handover that cannot be executed
+// before the HANDOVER COMMAND (the source connection is gone or being released,
+// or no PDU session can be handed over), as for a HANDOVER CANCEL
 // (TS 23.502 4.9.1.4 and 4.11.1.2.3): it ends the handover preparation at the
 // SMFs and releases the resources reserved in the target NG-RAN node. The
 // target is detached first, so its UE CONTEXT RELEASE COMPLETE only removes it.
@@ -2334,8 +2338,8 @@ func handleHandoverCancelMain(ran *context.AmfRan,
 			ran.Log.Tracef("Target : RAN_UE_NGAP_ID[%d] AMF_UE_NGAP_ID[%d]", targetUe.RanUeNgapId, targetUe.AmfUeNgapId)
 			releaseHandoverTarget(targetUe, causePresent, causeValue)
 		}
-		ngap_message.SendHandoverCancelAcknowledge(sourceUe, nil)
 	}
+	ngap_message.SendHandoverCancelAcknowledge(sourceUe, nil)
 }
 
 // releaseHandoverTarget releases the target RanUe of a canceled or failed N2
