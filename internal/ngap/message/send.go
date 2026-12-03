@@ -718,6 +718,8 @@ func SendHandoverRequest(sourceUe *context.RanUe, targetRan *context.AmfRan, tar
 		// Handover Request Acknowledge has no user location IE. Retain the
 		// Selected TAI from Handover Required for the final target slice check.
 		targetUe.Tai = targetTai
+		// Durations observed at the target's HANDOVER NOTIFY or HANDOVER FAILURE start at the HANDOVER REQUIRED.
+		targetUe.HandOverStartTime = sourceUe.HandOverStartTime
 	}
 
 	sourceUe.Log.Tracef("Source : AMF_UE_NGAP_ID[%d], RAN_UE_NGAP_ID[%d]", sourceUe.AmfUeNgapId, sourceUe.RanUeNgapId)
