@@ -697,7 +697,8 @@ func sendRegistrationAccept(
 		logger.GmmLog.Error("SendRegistrationAccept: AmfUe is nil")
 		return
 	}
-	if amfUe.GetRanUe(anType) == nil {
+	ranUe := amfUe.GetRanUe(anType)
+	if ranUe == nil {
 		additionalCause = nasMetrics.RAN_UE_NIL_ERR
 		logger.GmmLog.Error("SendRegistrationAccept: RanUe is nil")
 		return
@@ -777,12 +778,12 @@ func sendRegistrationAccept(
 		}, retries)
 	}
 
-	if anType == models.AccessType_NON_3_GPP_ACCESS {
+	if anType == models.AccessType_NON_3_GPP_ACCESS && !ranUe.InitialContextSetup {
 		// TS 23.502 4.12.2.2 10a ~ 13: if non-3gpp, AMF should send initial context setup request to N3IWF first,
 		// and send registration accept after receiving initial context setup response
 		ngap_message.SendInitialContextSetupRequest(amfUe, anType, nil, cxtList, nil, nil, nil)
 	} else {
-		// anType is 3GPP_ACCESS
+		// Reuse an established context, including non-3GPP access.
 		ngap_message.SendN2Message(amfUe, anType, nasMsg, cxtList, nil, nil, nil, nil)
 	}
 }
