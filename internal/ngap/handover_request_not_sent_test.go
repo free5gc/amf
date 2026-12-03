@@ -50,16 +50,29 @@ func ranUePoolSize() int {
 	return n
 }
 
-// The AMF cannot build a HANDOVER REQUEST from an empty Source to Target Transparent Container.
+// The AMF cannot build a HANDOVER REQUEST, before or after it created the target RanUe.
 func TestHandoverRequestNotBuiltFailsThePreparation(t *testing.T) {
-	e := newHoTestEnv(t, false)
-	msg := newHoTestHandoverRequired(e.src)
-	msg.SourceToTargetTransparentContainer.Value = aper.OctetString{}
+	for name, spoil := range map[string]func(*hoTestEnv, *ngapMessage.HandoverRequired){
+		"empty transparent container, before": func(_ *hoTestEnv, msg *ngapMessage.HandoverRequired) {
+			msg.SourceToTargetTransparentContainer.Value = aper.OctetString{}
+		},
+		"no subscribed UE-AMBR, after": func(e *hoTestEnv, _ *ngapMessage.HandoverRequired) {
+			e.amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHoTestEnv(t, false)
+			msg := newHoTestHandoverRequired(e.src)
+			spoil(e, msg)
+			ranUes := ranUePoolSize()
 
-	dispatchMain(e.srcRan, msg, nil)
+			dispatchMain(e.srcRan, msg, nil)
 
-	requireHandoverPreparationFailed(t, e)
-	hoRequireSent(t, e.tgtConn, "target contacted")
+			requireHandoverPreparationFailed(t, e)
+			hoRequireSent(t, e.tgtConn, "target contacted")
+			require.Equal(t, ranUes, ranUePoolSize(), "target RanUe left in the pool")
+		})
+	}
 }
 
 // The HANDOVER REQUEST cannot be sent to the target: the target RanUe the AMF created for it goes too.

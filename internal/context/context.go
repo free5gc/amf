@@ -371,8 +371,8 @@ func (context *AMFContext) AddAmfUeToUePool(ue *AmfUe, supi string) {
 	}
 	ue.Supi = supi
 	if replaced, loaded := context.UePool.Swap(ue.Supi, ue); loaded {
-		// The replaced UE context is no longer found by its SUPI, and nothing removes it: it leaves the business
-		// metrics here, or it would stay counted for good.
+		// The replaced UE context is no longer found by its SUPI. Its timers may remove it hours later, or never: it
+		// leaves the business metrics here, or it would stay counted until then.
 		if old, ok := replaced.(*AmfUe); ok && old != ue {
 			old.releaseMetrics()
 		}

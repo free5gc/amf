@@ -2311,7 +2311,9 @@ func handleHandoverRequiredMain(ran *context.AmfRan,
 				},
 			}
 		}
-		// A duplicate HANDOVER REQUIRED is not sent and leaves the handover already in preparation as it is.
+		// A target is linked once a HANDOVER REQUEST was sent for the UE. No HANDOVER REQUEST is sent for a duplicate
+		// HANDOVER REQUIRED, and the AMF does not fail the preparation: the source's HANDOVER CANCEL ends it, at the
+		// latest on TNGRELOCprep expiry.
 		duplicate := sourceUe.TargetUe != nil
 		if !ngap_message.SendHandoverRequest(sourceUe, targetRan, tai, *cause, pduSessionReqList,
 			*sourceToTargetTransparentContainer, false) && !duplicate {
