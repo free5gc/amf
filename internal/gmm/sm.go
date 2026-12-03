@@ -171,8 +171,9 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		}
 		if pass {
 			if errSendEvent := GmmFSM.SendEvent(state, AuthSuccessEvent, fsm.ArgsType{
-				ArgAmfUe:      amfUe,
-				ArgAccessType: accessType,
+				ArgAmfUe:              amfUe,
+				ArgAccessType:         accessType,
+				argRegistrationLocked: args[argRegistrationLocked],
 			}, logger.GmmLog); errSendEvent != nil {
 				logger.GmmLog.Errorln(errSendEvent)
 			}
@@ -294,9 +295,10 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		if amfUe.SecurityContextIsValid() {
 			amfUe.GmmLog.Debugln("UE has a valid security context - skip security mode control procedure")
 			if err := GmmFSM.SendEvent(state, SecurityModeSuccessEvent, fsm.ArgsType{
-				ArgAmfUe:      amfUe,
-				ArgAccessType: accessType,
-				ArgNASMessage: amfUe.RegistrationRequest,
+				ArgAmfUe:              amfUe,
+				ArgAccessType:         accessType,
+				ArgNASMessage:         amfUe.RegistrationRequest,
+				argRegistrationLocked: args[argRegistrationLocked],
 			}, logger.GmmLog); err != nil {
 				logger.GmmLog.Errorln(err)
 			}
@@ -396,16 +398,7 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 			}
 			switch amfUe.RegistrationType5GS {
 			case ie.RegType_InitialReg:
-				if err := HandleInitialRegistration(amfUe, accessType); err != nil {
-					logger.GmmLog.Errorln(err)
-					err = GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
-						ArgAmfUe:      amfUe,
-						ArgAccessType: accessType,
-					}, logger.GmmLog)
-					if err != nil {
-						logger.GmmLog.Errorln(err)
-					}
-				}
+				runInitialRegistration(state, amfUe, accessType, args[argRegistrationLocked] == amfUe)
 			case ie.RegType_MobilityRegUpdating:
 				fallthrough
 			case ie.RegType_PeriodicRegUpdating:
@@ -443,16 +436,7 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 			} else {
 				switch amfUe.RegistrationType5GS {
 				case ie.RegType_InitialReg:
-					if err2 := HandleInitialRegistration(amfUe, accessType); err2 != nil {
-						logger.GmmLog.Errorln(err2)
-						err2 = GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
-							ArgAmfUe:      amfUe,
-							ArgAccessType: accessType,
-						}, logger.GmmLog)
-						if err2 != nil {
-							logger.GmmLog.Errorln(err2)
-						}
-					}
+					runInitialRegistration(state, amfUe, accessType, false)
 				case ie.RegType_MobilityRegUpdating:
 					fallthrough
 				case ie.RegType_PeriodicRegUpdating:
@@ -521,6 +505,23 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), entryTime)
 	default:
 		logger.GmmLog.Errorf("Unknown event [%+v]", event)
+	}
+}
+
+// Keep failure transitions inside the registration execution lock too: a waiting
+// connection must see the completed outcome before deciding how to reconcile.
+func runInitialRegistration(state *fsm.State, ue *context.AmfUe, accessType models.AccessType, locked bool) {
+	if !locked {
+		ue.RegistrationMu.Lock()
+		defer ue.RegistrationMu.Unlock()
+	}
+	if err := HandleInitialRegistration(ue, accessType); err != nil {
+		logger.GmmLog.Errorln(err)
+		if failErr := GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
+			ArgAmfUe: ue, ArgAccessType: accessType,
+		}, logger.GmmLog); failErr != nil {
+			logger.GmmLog.Errorln(failErr)
+		}
 	}
 }
 

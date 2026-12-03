@@ -23,6 +23,8 @@ const (
 )
 
 const (
+	// The synchronous FSM transitions reuse the registration lock held by reconciliation.
+	argRegistrationLocked  string = "Registration Locked"
 	ArgAmfUe               string = "AMF Ue"
 	ArgNASMessage          string = "NAS Message"
 	ArgProcedureCode       string = "Procedure Code"

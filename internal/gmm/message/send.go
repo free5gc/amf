@@ -677,6 +677,16 @@ func SendRegistrationAccept(
 	errPduSessionId, errCause []uint8,
 	cxtList *ngapType.PDUSessionResourceSetupListCxtReq,
 ) {
+	sendRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause,
+		cxtList, nil, 0)
+}
+
+func sendRegistrationAccept(
+	amfUe *context.AmfUe, anType models.AccessType,
+	pDUSessionStatus *[16]bool, reactivationResult *[16]bool,
+	errPduSessionId, errCause []uint8, cxtList *ngapType.PDUSessionResourceSetupListCxtReq,
+	savedAccept *nas_message.RegAccept, retries int32,
+) {
 	isNasMsgSent := false
 	additionalCause := getErrCauseSingleStr(errCause)
 
@@ -687,27 +697,34 @@ func SendRegistrationAccept(
 		logger.GmmLog.Error("SendRegistrationAccept: AmfUe is nil")
 		return
 	}
-	if amfUe.GetRanUe(anType) == nil {
+	ranUe := amfUe.GetRanUe(anType)
+	if ranUe == nil {
 		additionalCause = nasMetrics.RAN_UE_NIL_ERR
 		logger.GmmLog.Error("SendRegistrationAccept: RanUe is nil")
 		return
 	}
 	amfUe.GmmLog.Info("Send Registration Accept")
 
-	usedGuti := ""
-	if req := amfUe.RegistrationRequest; req != nil && req.MobileId5GS != nil &&
-		req.MobileId5GS.TypeOfId == ie.IdType_5GS_GUTI {
-		usedGuti = req.MobileId5GS.GUTIStr()
+	if savedAccept == nil {
+		usedGuti := ""
+		if req := amfUe.RegistrationRequest; req != nil && req.MobileId5GS != nil &&
+			req.MobileId5GS.TypeOfId == ie.IdType_5GS_GUTI {
+			usedGuti = req.MobileId5GS.GUTIStr()
+		}
+		context.GetSelf().ReallocateGuti(amfUe, usedGuti)
+		var buildErr error
+		savedAccept, buildErr = registrationAccept(amfUe, anType,
+			pDUSessionStatus, reactivationResult, errPduSessionId, errCause)
+		if buildErr != nil {
+			additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
+			amfUe.GmmLog.Error(buildErr.Error())
+			return
+		}
 	}
-	context.GetSelf().ReallocateGuti(amfUe, usedGuti)
 
-	msg, err := registrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause)
-	if err != nil {
-		additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
-		amfUe.GmmLog.Error(err.Error())
-		return
-	}
-	nasMsg, err := nas_security.Encode(amfUe, msg, anType, protectedAndCiphered)
+	// Preserve the original Accept IEs, including indications consumed by the
+	// builder, while protecting each authenticated resend with the current keys/count.
+	nasMsg, err := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
 	if err != nil {
 		additionalCause = nasMetrics.NAS_MSG_BUILD_ERR
 		amfUe.GmmLog.Error(err.Error())
@@ -715,6 +732,12 @@ func SendRegistrationAccept(
 	}
 
 	isNasMsgSent = true
+	amfUe.SetRegistrationAcceptResendWithRetryCount(func(retryCount int32) {
+		// Rebuild under the authenticated connection's keys and NAS COUNT; keep
+		// the GUTI and the policy/session decisions of the original accept.
+		sendRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause,
+			cxtList, savedAccept, retryCount)
+	})
 	if anType == models.AccessType_NON_3_GPP_ACCESS {
 		amfUe.RegistrationAcceptForNon3GPPAccess = nasMsg
 	}
@@ -738,7 +761,7 @@ func SendRegistrationAccept(
 				defer nasMetrics.IncrMetricsSentNasMsgs(
 					nasMetrics.REGISTRATION_ACCEPT_TIMER, &isRetransmitted, 0, &timerAdditionalCause)
 				// TS 24.501 4.4.3.1: a retransmission is protected under the next NAS COUNT
-				retransmission, errEncode := nas_security.Encode(amfUe, msg, anType, protectedAndCiphered)
+				retransmission, errEncode := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
 				if errEncode != nil {
 					timerAdditionalCause = nasMetrics.NAS_MSG_BUILD_ERR
 					amfUe.GmmLog.Error(errEncode.Error())
@@ -752,27 +775,15 @@ func SendRegistrationAccept(
 			// TS 24.501 5.5.1.2.8 case c, 5.5.1.3.8 case c
 			amfUe.State[anType].Set(context.Registered)
 			amfUe.ClearRegistrationRequestData(anType)
-		})
-	} else {
-		// No timer holds the accept: a REGISTRATION REQUEST that does not differ has it resent (TS 24.501
-		// 5.5.1.2.8 d) 2), 5.5.1.3.8 d) 2)), protected under the next NAS COUNT (4.4.3.1)
-		amfUe.SetRegistrationAcceptResend(func() {
-			resent, errBuild := BuildRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult,
-				errPduSessionId, errCause)
-			if errBuild != nil {
-				amfUe.GmmLog.Error(errBuild.Error())
-				return
-			}
-			ngap_message.SendN2Message(amfUe, anType, resent, cxtList, nil, nil, nil, nil)
-		})
+		}, retries)
 	}
 
-	if anType == models.AccessType_NON_3_GPP_ACCESS {
+	if anType == models.AccessType_NON_3_GPP_ACCESS && !ranUe.InitialContextSetup {
 		// TS 23.502 4.12.2.2 10a ~ 13: if non-3gpp, AMF should send initial context setup request to N3IWF first,
 		// and send registration accept after receiving initial context setup response
 		ngap_message.SendInitialContextSetupRequest(amfUe, anType, nil, cxtList, nil, nil, nil)
 	} else {
-		// anType is 3GPP_ACCESS
+		// Reuse an established context, including non-3GPP access.
 		ngap_message.SendN2Message(amfUe, anType, nasMsg, cxtList, nil, nil, nil, nil)
 	}
 }
