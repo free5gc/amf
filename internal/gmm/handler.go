@@ -665,6 +665,9 @@ func contextTransferFromOldAmf(ue *context.AmfUe, anType models.AccessType, oldA
 	} else {
 		ue.SecurityContextAvailable = true
 		ue.MacFailed = false
+		// The UE was authenticated by the old AMF, so the new AMF need not authenticate it again
+		// (TS 23.502 4.2.2.2.2, step 8).
+		ue.AuthenticatedElsewhere = true
 	}
 
 	ue.CopyDataFromUeContextModel(ueContextTransferRspData.UeContext)
@@ -1971,7 +1974,7 @@ func AuthenticationProcedure(ue *context.AmfUe, accessType models.AccessType) (b
 	// Check whether UE has SUCI and SUPI
 	if IdentityVerification(ue) {
 		ue.GmmLog.Debugln("UE has SUCI / SUPI")
-		// An initial registration is authenticated anew, unless it has been authenticated on another UE context.
+		// An initial registration is authenticated anew, unless another UE context or the old AMF has authenticated it.
 		if ue.SecurityContextIsValid() && (ue.RegistrationType5GS != ie.RegType_InitialReg || ue.AuthenticatedElsewhere) {
 			ue.GmmLog.Debugln("UE has a valid security context - skip the authentication procedure")
 			return true, nil

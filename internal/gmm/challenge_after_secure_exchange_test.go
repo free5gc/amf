@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +18,7 @@ import (
 	"github.com/free5gc/nas/ie"
 	nasMessage "github.com/free5gc/nas/message"
 	ngapMessage "github.com/free5gc/ngap/message"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/fsm"
 )
@@ -166,4 +169,79 @@ func TestChallengeAfterSecureExchangeIsProtected(t *testing.T) {
 			require.Equal(t, nasMessage.SecHdrTypeIntegrityProtectedWithNew5gNasSecCtx, nasMessage.GetSecHdrType(command))
 		})
 	}
+}
+
+// TS 23.502 4.2.2.2.2, step 8: a new AMF that has the UE context from the old AMF may decide not to
+// authenticate the UE. An initial registration with a 5G-GUTI of another AMF, whose UE context the old AMF
+// transfers, continues without a new authentication, as before.
+func TestInitialRegistrationWithTransferredContextSkipsAuthentication(t *testing.T) {
+	const anType = models.AccessType_3_GPP_ACCESS
+	ue, _ := newNssaiTestUe(t)
+	var server *httptest.Server
+	var ausfRequests atomic.Int32
+	endpoint := func() []models.Nrf_NFMgmt_IpEndPoint {
+		addr := server.Listener.Addr().(*net.TCPAddr)
+		return []models.Nrf_NFMgmt_IpEndPoint{{
+			Ipv4Address: addr.IP.String(), Transport: models.Nrf_NFMgmt_TransportProtocol_TCP, Port: int32(addr.Port),
+		}}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /nnrf-disc/v1/nf-instances", func(w http.ResponseWriter, r *http.Request) {
+		nfType, service := models.Nrf_NFMgmt_NFType_AUSF, models.Nrf_NFMgmt_ServiceName_NAUSF_AUTH
+		if r.URL.Query().Get("target-nf-type") == string(models.Nrf_NFMgmt_NFType_AMF) {
+			nfType, service = models.Nrf_NFMgmt_NFType_AMF, models.Nrf_NFMgmt_ServiceName_NAMF_COMM
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(models.Nrf_NFDisc_SearchResult{
+			NfInstances: []models.Nrf_NFDisc_NFProfile{{
+				NfInstanceId: "old-" + string(nfType), NfType: nfType, NfStatus: models.Nrf_NFMgmt_NFStatus_REGISTERED,
+				NfServices: []models.Nrf_NFDisc_NFService{{
+					ServiceInstanceId: "1", ServiceName: service, Scheme: models.UriScheme_HTTP,
+					NfServiceStatus: models.Nrf_NFMgmt_NFServiceStatus_REGISTERED, IpEndPoints: endpoint(),
+				}},
+			}},
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	mux.HandleFunc("POST /namf-comm/v1/ue-contexts/{ueContextId}/transfer", func(w http.ResponseWriter, _ *http.Request) {
+		err := openapi.MultipartRelatedRender{Data: &models.UEContextTransferResponse200{
+			JsonData: &models.Amf_Comm_UeContextTransferRspData{UeContext: &models.Amf_Comm_UeContext{
+				Supi: "imsi-208930000007487",
+				SeafData: &models.Amf_Comm_SeafData{
+					NgKsi: &models.Amf_Comm_NgKsi{Tsc: models.Amf_Comm_ScType_NATIVE, Ksi: 1},
+					KeyAmf: &models.Amf_Comm_KeyAmf{
+						KeyType: models.Amf_Comm_KeyAmfType_KAMF,
+						KeyVal:  "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f",
+					},
+					Nh: "000102030405060708090a0b0c0d0e0f000102030405060708090a0b0c0d0e0f",
+				},
+			}},
+		}}.Render(w)
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	mux.HandleFunc("POST /nausf-auth/v1/ue-authentications", func(w http.ResponseWriter, _ *http.Request) {
+		ausfRequests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	server = httptest.NewUnstartedServer(mux)
+	server.Config.Protocols = new(http.Protocols)
+	server.Config.Protocols.SetUnencryptedHTTP2(true) // the SBI client speaks HTTP/2 with prior knowledge
+	server.Start()
+	t.Cleanup(server.Close)
+	context.GetSelf().NrfUri = server.URL
+
+	// The request named a 5G-GUTI of the old AMF, so it failed the integrity check here.
+	ue.RegistrationType5GS = ie.RegType_InitialReg
+	ue.MacFailed = true
+	ue.SecurityContextAvailable = false
+	oldAmf := models.Guami{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe01"}
+	require.NoError(t, contextTransferFromOldAmf(ue, anType, oldAmf))
+
+	pass, err := AuthenticationProcedure(ue, anType)
+	require.NoError(t, err)
+	require.True(t, pass, "the registration continues without a new authentication")
+	require.Zero(t, ausfRequests.Load(), "authentication requests sent to the AUSF")
 }
