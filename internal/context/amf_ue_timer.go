@@ -1,6 +1,8 @@
 package context
 
 import (
+	"sync/atomic"
+
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/openapi/models"
 )
@@ -57,8 +59,12 @@ func (ue *AmfUe) hasTimer(field **Timer) bool {
 // whether it did.
 func (ue *AmfUe) startTimer(field **Timer, cfg factory.TimerValue,
 	expired func(expireTimes int32, abort func() bool), cancel func(),
+	initialRetryTimes ...int32,
 ) {
 	timer := newTimer(cfg.ExpireTime, cfg.MaxRetryTimes)
+	if len(initialRetryTimes) != 0 {
+		atomic.StoreInt32(&timer.expireTimes, initialRetryTimes[0])
+	}
 	abort := func() bool {
 		if !ue.clearTimer(field, timer) {
 			return false
@@ -111,8 +117,9 @@ func (ue *AmfUe) StartT3522(cfg factory.TimerValue, expired func(expireTimes int
 // one, for a lower layer failure before Registration Complete.
 func (ue *AmfUe) StartT3550(cfg factory.TimerValue, expired func(expireTimes int32, abort func() bool),
 	cancel func(),
+	initialRetryTimes ...int32,
 ) {
-	ue.startTimer(&ue.T3550, cfg, expired, cancel)
+	ue.startTimer(&ue.T3550, cfg, expired, cancel, initialRetryTimes...)
 }
 
 // StartT3555 starts T3555 (configuration update command); see StartT3513.
@@ -142,10 +149,18 @@ func (ue *AmfUe) HasT3550() bool {
 	return ue.hasTimer(&ue.T3550)
 }
 
-// SetRegistrationAcceptResend records resend, which sends the Registration
-// Accept again, for a configuration without T3550, where no timer holds the
-// accept; nil forgets it.
+// SetRegistrationAcceptResend records an accept resend without a retry count.
 func (ue *AmfUe) SetRegistrationAcceptResend(resend func()) {
+	if resend == nil {
+		ue.SetRegistrationAcceptResendWithRetryCount(nil)
+		return
+	}
+	ue.SetRegistrationAcceptResendWithRetryCount(func(int32) { resend() })
+}
+
+// SetRegistrationAcceptResendWithRetryCount records how to resend the pending accept, including
+// when T3550 is disabled. Clear it when the registration or its connection ends.
+func (ue *AmfUe) SetRegistrationAcceptResendWithRetryCount(resend func(int32)) {
 	ue.timerMu.Lock()
 	defer ue.timerMu.Unlock()
 	ue.registrationAcceptResend = resend
@@ -172,9 +187,21 @@ func (ue *AmfUe) ResendRegistrationAccept() bool {
 	}
 	ue.timerMu.Unlock()
 	if timer == nil && resend != nil {
-		resend()
+		resend(0)
 	}
 	return timer != nil || resend != nil
+}
+
+// RegistrationAcceptResend snapshots the pending accept and its retry count
+// before the old connection's timers are stopped during reconciliation.
+func (ue *AmfUe) RegistrationAcceptResend() (func(int32), int32) {
+	ue.timerMu.Lock()
+	defer ue.timerMu.Unlock()
+	var retries int32
+	if ue.T3550 != nil {
+		retries = ue.T3550.ExpireTimes()
+	}
+	return ue.registrationAcceptResend, retries
 }
 
 // StopAll5GSMMTimers stops every 5GMM timer of the UE and, if paging was in

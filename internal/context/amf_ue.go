@@ -211,15 +211,15 @@ type AmfUe struct {
 	// attach replaces a RanUe, the stop of the 5GMM timers, which does no I/O),
 	// never across NGAP or SBI I/O.
 	RanUeMu sync.RWMutex
+	// RegistrationMu serializes registration execution and authenticated connection
+	// reconciliation. Acquire it before Lock; never wait for it while holding Lock.
+	RegistrationMu sync.Mutex
 	// timerMu serializes the T3513..T3570 fields above.  A timer is started by
 	// a NAS/NGAP procedure, stopped by another procedure or a release, and
 	// cleared by its own goroutine, each on a different goroutine.  Only the
 	// field update is done under the lock; Timer.Stop is called after it.
-	timerMu sync.Mutex
-	// registrationAcceptResend sends the Registration Accept of the ongoing
-	// registration again, in a configuration without T3550; nil when no such
-	// accept waits for Registration Complete.  Guarded by timerMu.
-	registrationAcceptResend func()
+	timerMu                  sync.Mutex
+	registrationAcceptResend func(int32)
 	// onGoingMu serializes the onGoing map and the OnGoing values it holds.
 	onGoingMu sync.RWMutex
 	// identityMu serializes the identities the UE presents: Suci, Guti, Tmsi,
@@ -432,6 +432,7 @@ func (ue *AmfUe) CmIdle(anType models.AccessType) bool {
 }
 
 func (ue *AmfUe) Remove() {
+	ue.SetRegistrationAcceptResend(nil)
 	ue.StopT3513()
 	ue.StopT3565()
 	ue.StopT3560()
@@ -894,6 +895,7 @@ func (ue *AmfUe) SelectSecurityAlg(intOrder, encOrder []uint8) error {
 }
 
 func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
+	ue.SetRegistrationAcceptResend(nil)
 	ue.RegistrationRequest = nil
 	ue.DeferredDeregistrationRequest = nil
 	ue.RegistrationType5GS = 0
