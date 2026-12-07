@@ -188,6 +188,9 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 	onGoing := ue.OnGoing(anType)
 	// 4xx response cases
 	// TODO: Error Status 307, 403 in TS29.518 Table 6.1.3.5.3.1-3
+
+	var smInfo *models.Amf_Comm_N2SmInformation
+
 	switch onGoing.Procedure {
 	case context.OnGoingProcedurePaging:
 		if requestData.Ppi == 0 || (onGoing.Ppi != 0 && onGoing.Ppi <= requestData.Ppi) {
@@ -198,8 +201,6 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 			}
 			return nil, "", nil, transferErr
 		}
-		ue.StopT3513()
-		callback.SendN1N2TransferFailureNotification(ue, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
 	case context.OnGoingProcedureRegistration:
 		transferErr = new(models.Amf_Comm_N1N2MessageTransferError)
 		transferErr.Error = &models.ProblemDetails{
@@ -216,7 +217,6 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 		return nil, "", nil, transferErr
 	}
 
-	var smInfo *models.Amf_Comm_N2SmInformation
 	if n2Info != nil {
 		if requestData.N2InfoContainer == nil ||
 			requestData.N2InfoContainer.SmInfo == nil ||
@@ -232,6 +232,10 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 		smInfo = requestData.N2InfoContainer.SmInfo
 	}
 
+	if onGoing.Procedure == context.OnGoingProcedurePaging {
+		ue.StopT3513()
+		callback.SendN1N2TransferFailureNotification(ue, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
+	}
 	// UE is CM-Connected
 	if ranUe := ue.GetRanUe(anType); ranUe != nil {
 		if ranUe.GetAmfUe() != ue {
