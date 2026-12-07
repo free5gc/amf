@@ -73,11 +73,11 @@ func (s *npcfService) AMPolicyControlCreate(
 	}
 	var policyAssociationreq Npcf_AMPolicy.CreateIndividualAMPolicyAssociationRequest
 
-	policyAssociationreq.SetRequestBody(policyAssociationRequest)
-
 	if ue.AccessAndMobilitySubscriptionData != nil {
 		policyAssociationRequest.Rfsp = ue.AccessAndMobilitySubscriptionData.RfspIndex
 	}
+
+	policyAssociationreq.SetRequestBody(policyAssociationRequest)
 
 	res, localErr := client.AMPolicyAssociationsCollectionApi.
 		CreateIndividualAMPolicyAssociation(ctx, &policyAssociationreq)
