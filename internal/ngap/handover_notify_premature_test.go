@@ -40,8 +40,8 @@ func TestHandoverNotifyBeforeAcknowledge(t *testing.T) {
 }
 
 // When the acknowledge ends in HANDOVER PREPARATION FAILURE (no PDU session
-// could be handed over), no HANDOVER COMMAND was sent and a later notify is
-// equally premature.
+// could be handed over), no HANDOVER COMMAND was sent and the target is
+// released: a later notify is equally premature.
 func TestHandoverNotifyAfterPreparationFailure(t *testing.T) {
 	e := newHoTestEnv(t, true)
 	dispatchMain(e.tgtRan, newHoTestAck(e, 7, 9), nil) // PDU session 9 does not exist
@@ -52,8 +52,9 @@ func TestHandoverNotifyAfterPreparationFailure(t *testing.T) {
 	require.Same(t, e.src, e.amfUe.RanUe[hoTestAnType], "handover completed after preparation failure")
 	hoRequireSent(t, e.srcConn, "source released", "HandoverPreparationFailure")
 	e.smf.requireRequests(t, smfBefore, "handover completed at the SMF")
-	hoRequireSent(t, e.tgtConn, "premature notify not answered", "HandoverRequest", "ErrorIndication")
-	requirePrematureNotifyErrorIndication(t, e.tgtConn.MsgList[1])
+	hoRequireSent(t, e.tgtConn, "premature notify not answered",
+		"HandoverRequest", "UEContextReleaseCommand", "ErrorIndication")
+	requirePrematureNotifyErrorIndication(t, e.tgtConn.MsgList[2])
 }
 
 // Control: the notify that follows the HANDOVER COMMAND completes the handover.
