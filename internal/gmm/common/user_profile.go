@@ -3,7 +3,6 @@ package common
 import (
 	"github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/internal/logger"
-	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	ngap_message "github.com/free5gc/amf/internal/ngap/message"
 	"github.com/free5gc/amf/internal/sbi/consumer"
 	ngapType "github.com/free5gc/ngap/ie"
@@ -79,21 +78,10 @@ func linkNewRanUe(amfUe *context.AmfUe, ranUe *context.RanUe) *context.RanUe {
 	defer amfUe.RanUeMu.Unlock()
 
 	oldRanUe := amfUe.RanUe[ranUe.Ran.AnType]
-	if oldRanUe == nil {
-		// We don't increase in AttachRanUe because we don't want to fidle with the counters in a ngap handover procedure
-		if amfUe.AnTypeFlags[ranUe.Ran.AnType] {
-			business_metrics.DecrUeCmIdleStateGauge(ranUe.Ran.AnType)
-		}
-		business_metrics.IncrUeCmConnectedStateGauge(ranUe.Ran.AnType)
-		if amfUe.State[ranUe.Ran.AnType] != nil && amfUe.State[ranUe.Ran.AnType].Is(context.Registered) {
-			business_metrics.IncrUeConnectivityGauge(ranUe.Ran.AnType)
-		}
-		amfUe.AnTypeFlags[ranUe.Ran.AnType] = true
-	}
 	amfUe.AttachRanUeLocked(ranUe)
 	if oldRanUe != nil {
 		if amfUe.HasT3550() {
-			amfUe.State[ranUe.Ran.AnType].Set(context.Registered)
+			amfUe.SetGmmStateLocked(ranUe.Ran.AnType, context.Registered)
 		}
 		StopAll5GSMMTimers(amfUe)
 	}
@@ -131,7 +119,7 @@ func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.
 	amfUe.AttachRanUeLocked(targetRanUe)
 	if sourceRanUe != nil {
 		if amfUe.HasT3550() {
-			amfUe.State[targetRanUe.Ran.AnType].Set(context.Registered)
+			amfUe.SetGmmStateLocked(targetRanUe.Ran.AnType, context.Registered)
 		}
 		StopAll5GSMMTimers(amfUe)
 	}
@@ -139,12 +127,6 @@ func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.
 
 func ClearHoldingRanUe(ranUe *context.RanUe) {
 	if ranUe != nil {
-		amfUe := ranUe.GetAmfUe()
-		if amfUe != nil && amfUe.State[ranUe.Ran.AnType] != nil {
-			if amfUe.State[ranUe.Ran.AnType].Is(context.Registered) && amfUe.CmConnect(ranUe.Ran.AnType) {
-				business_metrics.DecrUeConnectivityGauge(ranUe.Ran.AnType)
-			}
-		}
 		ranUe.DetachAmfUe()
 		ranUe.Log.Infof("Clear Holding RanUE")
 		causeGroup := ngap_message.CauseChoiceRadioNetwork

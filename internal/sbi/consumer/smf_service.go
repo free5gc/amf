@@ -614,7 +614,7 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 		ctx, &releaseSmContextRequest)
 
 	if localErr == nil {
-		ue.DeleteSmContext(smContext.PduSessionID(), smContext.AccessType())
+		ue.DeleteSmContext(smContext.PduSessionID())
 	} else {
 		err = localErr
 		switch apiErr := localErr.(type) {

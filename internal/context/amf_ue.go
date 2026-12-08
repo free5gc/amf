@@ -13,7 +13,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/free5gc/amf/internal/logger"
-	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/nas/ie"
 	"github.com/free5gc/nas/message"
@@ -21,6 +20,7 @@ import (
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/fsm"
 	"github.com/free5gc/util/idgenerator"
+	"github.com/free5gc/util/metrics/utils"
 	"github.com/free5gc/util/ueauth"
 )
 
@@ -210,7 +210,7 @@ type AmfUe struct {
 	T3512Value             int        // default 54 min
 	Non3gppDeregTimerValue int        // default 54 min
 	Lock                   sync.Mutex // Update context to prevent race condition
-	// RanUeMu serializes access to RanUe and AnTypeFlags.  It is kept separate
+	// RanUeMu serializes access to RanUe and countedAs.  It is kept separate
 	// from Lock because Lock is held by procedures that may enter the RanUe
 	// release path.  Hold it only for the map/flag update itself (and, when an
 	// attach replaces a RanUe, the stop of the 5GMM timers, which does no I/O),
@@ -225,7 +225,8 @@ type AmfUe struct {
 	// field update is done under the lock; Timer.Stop is called after it.
 	timerMu                  sync.Mutex
 	registrationAcceptResend func(int32)
-	// onGoingMu serializes the onGoing map and the OnGoing values it holds.
+	// onGoingMu serializes the onGoing map, the OnGoing values it holds, and
+	// n2HandoverCounted.
 	onGoingMu sync.RWMutex
 	// identityMu serializes the identities the UE presents: Suci, Guti, Tmsi,
 	// OldGuti and OldTmsi.  AmfUeFindBySuci and AmfUeFindByGuti scan the UE
@@ -239,9 +240,10 @@ type AmfUe struct {
 	ProducerLog *logrus.Entry
 
 	// Metrics related
-	GmmStateEnterTime time.Time
-	UeConnected       bool
-	AnTypeFlags       map[models.AccessType]bool
+	UeConnected bool
+	// What the business gauges count the UE as, nil once the UE is removed (amf_ue_metrics.go)
+	countedAs         map[models.AccessType]*ueMetrics
+	n2HandoverCounted map[models.AccessType]bool
 }
 
 type AmfUeEventSubscription struct {
@@ -330,7 +332,11 @@ func (ue *AmfUe) init() {
 	ue.GmmLog = logger.GmmLog
 	ue.NASLog = logger.GmmLog
 	ue.ProducerLog = logger.ProducerLog
-	ue.AnTypeFlags = make(map[models.AccessType]bool)
+	ue.countedAs = map[models.AccessType]*ueMetrics{
+		models.AccessType_3_GPP_ACCESS:     {},
+		models.AccessType_NON_3_GPP_ACCESS: {},
+	}
+	ue.n2HandoverCounted = make(map[models.AccessType]bool)
 }
 
 func (ue *AmfUe) ServingAMF() *AMFContext {
@@ -451,10 +457,6 @@ func (ue *AmfUe) Remove() {
 	for _, ranUe := range ue.RanUe {
 		ranUes = append(ranUes, ranUe)
 	}
-	anTypeFlags := make(map[models.AccessType]bool, len(ue.AnTypeFlags))
-	for accessType, flag := range ue.AnTypeFlags {
-		anTypeFlags[accessType] = flag
-	}
 	ue.RanUeMu.Unlock()
 
 	for _, ranUe := range ranUes {
@@ -466,12 +468,7 @@ func (ue *AmfUe) Remove() {
 	ue.RanUeMu.Lock()
 	ue.stopMobileReachableTimers()
 	ue.RanUeMu.Unlock()
-
-	for accessType, flag := range anTypeFlags {
-		if flag {
-			business_metrics.DecrUeCmIdleStateGauge(accessType)
-		}
-	}
+	ue.releaseMetrics()
 	// Take both 5G-TMSIs out of the UE in one step, so that a concurrent
 	// ReleaseOldGuti cannot free one of them a second time.
 	ue.identityMu.Lock()
@@ -510,8 +507,8 @@ func (ue *AmfUe) DetachRanUe(anType models.AccessType, ranUe *RanUe) {
 func (ue *AmfUe) detachRanUe(anType models.AccessType, ranUe *RanUe) {
 	current, ok := ue.RanUe[anType]
 	if !ok {
-		// Another release already removed the entry; keep the metrics and the
-		// log fields consistent with an empty slot.
+		// Another release already removed the entry; keep the log fields
+		// consistent with an empty slot.
 		ue.updateLogFields(anType)
 		return
 	}
@@ -520,15 +517,8 @@ func (ue *AmfUe) detachRanUe(anType models.AccessType, ranUe *RanUe) {
 		return
 	}
 
-	// The link AmfUe <-/-> RanUe is broken, we update the cm-connected metrics gauges
-	business_metrics.IncrUeCmIdleStateGauge(anType)
-	business_metrics.DecrUeCmConnectedStateGauge(anType)
-	// We want only to decrement the ue connectivity gauge if we remove the ran connection of the registered ue.
-	if ue.State[anType] != nil && ue.State[anType].Is(Registered) {
-		business_metrics.DecrUeConnectivityGauge(anType)
-	}
-
 	delete(ue.RanUe, anType)
+	ue.syncMetricsLocked()
 	ue.updateLogFields(anType)
 
 	// TS 24.501 5.3.7: the NAS signaling connection of the UE is released
@@ -551,6 +541,7 @@ func (ue *AmfUe) AttachRanUe(ranUe *RanUe) {
 // ranUe.GetAmfUe() also sees the log fields set here.
 func (ue *AmfUe) AttachRanUeLocked(ranUe *RanUe) {
 	ue.RanUe[ranUe.Ran.AnType] = ranUe
+	ue.syncMetricsLocked()
 	ue.updateLogFields(ranUe.Ran.AnType)
 
 	// TS 24.501 5.3.7: a NAS signaling connection is established for the UE
@@ -918,6 +909,7 @@ func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
 	if onGoing := ue.onGoing[accessType]; onGoing != nil {
 		onGoing.Procedure = OnGoingProcedureNothing
 	}
+	ue.syncN2HandoverMetricLocked(accessType)
 	ue.onGoingMu.Unlock()
 }
 
@@ -925,6 +917,7 @@ func (ue *AmfUe) SetOnGoing(anType models.AccessType, onGoing *OnGoing) {
 	ue.onGoingMu.Lock()
 	prevOnGoing := ue.onGoing[anType]
 	ue.onGoing[anType] = onGoing
+	ue.syncN2HandoverMetricLocked(anType)
 	var prevProcedure, procedure OnGoingProcedure
 	var prevPpi, ppi int32
 	if prevOnGoing != nil {
@@ -1162,29 +1155,39 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 }
 
 // SM Context realted function
+
+// StoreSmContext stores the session under pduSessionID, in place of any other one, and counts the change in the PDU
+// session metrics.
 func (ue *AmfUe) StoreSmContext(pduSessionID int32, smContext *SmContext) {
-	if smContext != nil {
-		business_metrics.IncrPduSessionEventCounter(string(smContext.accessType), business_metrics.PDU_SESSION_CREATION_EVENT)
+	if !utils.IsBusinessMetricsEnabled() {
+		ue.SmContextList.Store(pduSessionID, smContext)
+		return
 	}
-	ue.SmContextList.Store(pduSessionID, smContext)
+	// Under RanUeMu, as releaseMetrics releases countedAs and the sessions under it: a session stored on a released
+	// UE is not counted, and one stored before is released.
+	ue.RanUeMu.RLock()
+	defer ue.RanUeMu.RUnlock()
+	if ue.countedAs != nil {
+		// Counted before it is visible, so that a concurrent DeleteSmContext finds it counted
+		smContext.countPduSession()
+	}
+	if prev, loaded := ue.SmContextList.Swap(pduSessionID, smContext); loaded && prev != smContext {
+		prev.(*SmContext).uncountPduSession()
+	}
 }
 
-func (ue *AmfUe) DeleteSmContext(pduSessionID int32, anType models.AccessType) {
-	business_metrics.IncrPduSessionEventCounter(string(anType), business_metrics.PDU_SESSION_RELEASE_EVENT)
-	ue.SmContextList.Delete(pduSessionID)
+// DeleteSmContext deletes the session stored under pduSessionID, if any, and counts its release.
+func (ue *AmfUe) DeleteSmContext(pduSessionID int32) {
+	if smContext, loaded := ue.SmContextList.LoadAndDelete(pduSessionID); loaded {
+		smContext.(*SmContext).uncountPduSession()
+	}
 }
 
 func (ue *AmfUe) DeleteAllSmContexts() {
 	ue.SmContextList.Range(func(key, value interface{}) bool {
-		pduId, ok := key.(int32)
-		if !ok {
-			return true
+		if pduId, ok := key.(int32); ok {
+			ue.DeleteSmContext(pduId)
 		}
-		smCtx, ok := value.(*SmContext)
-		if !ok {
-			return true
-		}
-		ue.DeleteSmContext(pduId, smCtx.AccessType())
 		return true
 	})
 }
