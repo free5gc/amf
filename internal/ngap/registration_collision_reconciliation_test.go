@@ -265,7 +265,16 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 				older := newAir(t, access)
 				if scenario.direct {
 					request.MobileId5GS = &bindingGuti
+					// The UE holds the binding security context, and an initial registration that passes
+					// the integrity check keeps it: the AMF protects the AUTHENTICATION REQUEST with it.
+					older.ueSec = bindingUESecurity()
 					older.initialUEMessage(bindingNas(t, request, "valid"), bindingFiveGSTmsi, false)
+					// TS 24.501 4.4.4.1: the secure exchange is established, so the first downlink of the
+					// new authentication is protected rather than sent in plain NAS.
+					firstDownlink := firstDownlinkNAS(t, older.conn.MsgList)
+					require.NotNil(t, firstDownlink, "no downlink NAS before the security mode command")
+					require.NotEqual(t, nas_message.SecHdrTypePlainNas, nas_message.GetSecHdrType(firstDownlink),
+						"the authentication request of a secured initial registration is protected")
 					require.Same(t, stored, older.ranUe.GetAmfUe())
 					require.Nil(t, stored.AuthenticatingFor)
 				} else {
@@ -361,4 +370,17 @@ func TestRegistrationCollisionWaitsForExecutingRegistrationWithoutHoldingUeLock(
 			})
 		}
 	}
+}
+
+// firstDownlinkNAS is the NAS PDU of the first downlink NAS message in msgs.
+func firstDownlinkNAS(t *testing.T, msgs [][]byte) []byte {
+	t.Helper()
+	for _, raw := range msgs {
+		decoded, err := ngapMessage.Parse(raw)
+		require.NoError(t, err)
+		if m, ok := decoded.(*ngapMessage.DownlinkNASTransport); ok && m.NASPDU != nil {
+			return m.NASPDU.Value
+		}
+	}
+	return nil
 }
