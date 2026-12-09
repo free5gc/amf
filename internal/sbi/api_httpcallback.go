@@ -206,6 +206,12 @@ func (s *Server) HTTPHandleDeregistrationNotification(c *gin.Context) {
 		return
 	}
 
+	if problem := validateDeregistrationData(deregData); problem != nil {
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problem.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(int(problem.Status), problem)
+		return
+	}
 	ueid := c.Param("ueid")
 	ue, ok := amf_context.GetSelf().AmfUeFindByUeContextID(ueid)
 	if !ok {
@@ -219,74 +225,15 @@ func (s *Server) HTTPHandleDeregistrationNotification(c *gin.Context) {
 		return
 	}
 
-	problemDetails, err := s.DeregistrationNotificationProcedure(ue, deregData)
+	problemDetails, err := s.deregistrationNotification(c.Request.Context(), ue, deregData)
+	if problemDetails == nil && err != nil {
+		problemDetails = retirementProblem("internal-outcome")
+	}
 	if problemDetails != nil {
-		ue.GmmLog.Errorf("Deregistration Notification Procedure Failed Problem[%+v]", problemDetails)
-	} else if err != nil {
-		ue.GmmLog.Errorf("Deregistration Notification Procedure Error[%v]", err.Error())
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(int(problemDetails.Status), problemDetails)
+		return
 	}
-	// TS 23.503 - 5.3.2.3.2 UDM initiated NF Deregistration
-	// The AMF acknowledges the Nudm_UECM_DeRegistrationNotification to the UDM.
 	c.Status(http.StatusNoContent)
-}
-
-// TS 23.502 - 4.2.2.3.3 Network-initiated Deregistration
-// The AMF can initiate this procedure for either explicit (e.g. by O&M intervention) or
-// implicit (e.g. expiring of Implicit Deregistration timer)
-func (s *Server) DeregistrationNotificationProcedure(
-	ue *amf_context.AmfUe,
-	deregData models.Udm_UECM_DeregistrationData,
-) (
-	problemDetails *models.ProblemDetails, err error,
-) {
-	// The AMF does not send the Deregistration Request message to the UE for Implicit Deregistration.
-	if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION {
-		// TS 23.502 - 4.2.2.2.2 General Registration
-		// Invokes the Nsmf_PDUSession_ReleaseSMContext for the corresponding access type
-		ue.SmContextList.Range(func(key, value interface{}) bool {
-			smContext := value.(*amf_context.SmContext)
-			if smContext.AccessType() == deregData.AccessType {
-				problemDetails, err = s.Consumer().SendReleaseSmContextRequest(ue, smContext, nil, "", nil)
-				if problemDetails != nil {
-					ue.GmmLog.Errorf("Release SmContext Failed Problem[%+v]", problemDetails)
-				} else if err != nil {
-					ue.GmmLog.Errorf("Release SmContext Error[%v]", err.Error())
-				}
-			}
-			return true
-		})
-	}
-	// TS 23.502 - 4.2.2.2.2 General Registration - 14e
-	// TODO: (R16) If old AMF does not have UE context for another access type (i.e. non-3GPP access),
-	// the Old AMF unsubscribes with the UDM for subscription data using Nudm_SDM_unsubscribe
-	if ue.SdmSubscriptionId != "" {
-		problemDetails, err = s.Consumer().SDMUnsubscribe(ue)
-		if problemDetails != nil {
-			logger.GmmLog.Errorf("SDM Unubscribe Failed Problem[%+v]", problemDetails)
-		} else if err != nil {
-			logger.GmmLog.Errorf("SDM Unubscribe Error[%+v]", err)
-		}
-		ue.SdmSubscriptionId = ""
-	}
-
-	// TS 23.502 - 4.2.2.2.2 General Registration - 20 AMF-Initiated Policy Association Termination
-	// For UE_INITIAL_REGISTRATION and SUBSCRIPTION_WITHDRAW, do AMF-Initiated Policy Association Termination directly.
-	if ue.PolicyAssociationId != "" {
-		// TODO: For REGISTRATION_AREA_CHANGE, old AMF performs an AMF-initiated Policy Association Termination
-		// procedure if the old AMF has established an AM Policy Association and a UE Policy Association with the PCF(s)
-		// and the old AMF did not transfer the PCF ID(s) to the new AMF. (Ref: TS 23.502 - 4.2.2.2.2)
-		// Currently, old AMF will transfer the PCF ID but new AMF will not utilize the PCF ID
-		problemDetailsAMPolicyControlDelete, errAMPolicyControlDelete := s.Consumer().AMPolicyControlDelete(ue)
-		if problemDetailsAMPolicyControlDelete != nil {
-			logger.GmmLog.Errorf("Delete AM policy Failed Problem[%+v]", problemDetailsAMPolicyControlDelete)
-		} else if err != nil {
-			logger.GmmLog.Errorf("Delete AM policy Error[%+v]", errAMPolicyControlDelete)
-		}
-	}
-
-	// The old AMF should clean the UE context
-	// TODO: (R16) Only remove the target access UE context
-	ue.Remove()
-
-	return nil, nil
 }
