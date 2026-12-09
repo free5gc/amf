@@ -49,6 +49,7 @@ func init() {
 }
 
 type NFContext interface {
+	OAuth2Enabled() bool
 	AuthorizationCheck(token string, serviceName models.Nrf_NFMgmt_ServiceName) error
 }
 
@@ -719,4 +720,8 @@ func (c *AMFContext) AuthorizationCheck(token string, serviceName models.Nrf_NFM
 		NFInstanceID: c.NfId,
 		NFType:       models.Nrf_NFMgmt_NFType_AMF,
 	}, c.NrfNfInstanceID, c.NrfCertPem)
+}
+
+func (c *AMFContext) OAuth2Enabled() bool {
+	return c.OAuth2Required.Load()
 }
