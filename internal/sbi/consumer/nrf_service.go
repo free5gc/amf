@@ -306,6 +306,11 @@ func (s *nnrfService) processRegisterResponse(
 	}
 
 	if applyOAuth2 {
+		if oauth2 {
+			if err := openapi.ValidateOAuthTLS(string(amfContext.UriScheme), amfContext.NrfUri); err != nil {
+				return err
+			}
+		}
 		if err := amfContext.SetOAuth2Required(oauth2); err != nil {
 			return err
 		}
