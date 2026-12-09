@@ -54,15 +54,26 @@ const (
 )
 
 type AmfUe struct {
+	// Admission metadata is protected by RanUeMu; G serializes procedure decisions.
+	closing        bool
+	closureOwner   *AccessRetirementSnapshot                     // R; exact shared-cleanup owner
+	UdmRetirements map[models.AccessType]*UdmRetirementOperation // G; bounded per access until lawful reopen
+	retiringAccess AccessMask
+	published      bool
 	/* the AMF which serving this AmfUe now */
 	servingAMF *AMFContext // never nil
 
 	/* Gmm State */
 	State map[models.AccessType]*fsm.State
 	/* Registration procedure related context */
-	RegistrationType5GS                uint8
-	IdentityTypeUsedForRegistration    uint8
-	RegistrationRequest                *message.RegReq
+	RegistrationType5GS             uint8
+	IdentityTypeUsedForRegistration uint8
+	RegistrationRequest             *message.RegReq
+	// Retains accepted registration activity across nil->request->nil ABA during OAuth preparation.
+	registrationAdmissionRevision      map[models.AccessType]uint64 // registrationDataMu
+	registrationDataMu                 sync.Mutex
+	registrationDataAccess             models.AccessType
+	registrationDataRequest            *message.RegReq         // exact pointer recorded with owner
 	DeferredDeregistrationRequest      *message.DeregReqUEOrig // progressed once the procedure completes
 	ServingAmfChanged                  bool
 	DeregistrationTargetAccessType     uint8 // only used when deregistration procedure is initialized by the network
@@ -211,14 +222,21 @@ type AmfUe struct {
 	// attach replaces a RanUe, the stop of the 5GMM timers, which does no I/O),
 	// never across NGAP or SBI I/O.
 	RanUeMu sync.RWMutex
-	// RegistrationMu serializes registration execution and authenticated connection
-	// reconciliation. Acquire it before Lock; never wait for it while holding Lock.
+	// RegistrationMu (G) serializes NAS/FSM, registration handoff and retirement.
+	// Lock order: G -> Lock (L) -> RanUeMu (R) -> timerMu (T).
+	// Never wait for G with L/R/T held. SM status and N1N2 HTTP callbacks
+	// deliberately never wait for G; they use short L and R/T admission.
 	RegistrationMu sync.Mutex
 	// timerMu serializes the T3513..T3570 fields above.  A timer is started by
 	// a NAS/NGAP procedure, stopped by another procedure or a release, and
 	// cleared by its own goroutine, each on a different goroutine.  Only the
 	// field update is done under the lock; Timer.Stop is called after it.
 	timerMu                  sync.Mutex
+	timerOwners              map[**Timer]timerOwnership // protected by timerMu
+	blockedTimerAccess       AccessMask                 // protected by timerMu
+	timerCallbackFence       bool                       // enabled only after Locked NAS callers are integrated
+	registrationAcceptOwner  *registrationAcceptOwnership
+	pendingN1N2Mu            sync.Mutex
 	registrationAcceptResend func(int32)
 	// onGoingMu serializes the onGoing map and the OnGoing values it holds.
 	onGoingMu sync.RWMutex
@@ -234,9 +252,11 @@ type AmfUe struct {
 	ProducerLog *logrus.Entry
 
 	// Metrics related
-	GmmStateEnterTime time.Time
-	UeConnected       bool
-	AnTypeFlags       map[models.AccessType]bool
+	GmmStateEnterTime  time.Time // legacy import/fixture fallback; FSM uses per-access timestamps
+	gmmStateTimeMu     sync.RWMutex
+	gmmStateEnterTimes map[models.AccessType]time.Time
+	UeConnected        bool
+	AnTypeFlags        map[models.AccessType]bool
 }
 
 type AmfUeEventSubscription struct {
@@ -432,6 +452,12 @@ func (ue *AmfUe) CmIdle(anType models.AccessType) bool {
 }
 
 func (ue *AmfUe) Remove() {
+	ue.RanUeMu.Lock()
+	ue.closing = true
+	ue.timerMu.Lock()
+	ue.blockedTimerAccess = AccessBoth
+	ue.timerMu.Unlock()
+	ue.RanUeMu.Unlock()
 	ue.SetRegistrationAcceptResend(nil)
 	ue.StopT3513()
 	ue.StopT3565()
@@ -545,6 +571,9 @@ func (ue *AmfUe) AttachRanUe(ranUe *RanUe) {
 // ranUe.SetAmfUe is called last, so a goroutine that reaches the AmfUe through
 // ranUe.GetAmfUe() also sees the log fields set here.
 func (ue *AmfUe) AttachRanUeLocked(ranUe *RanUe) {
+	if !ranUe.CanAttach() || ranUe.Ran == nil || !ue.AccessAdmittedLocked(ranUe.Ran.AnType) {
+		return
+	}
 	ue.RanUe[ranUe.Ran.AnType] = ranUe
 	ue.updateLogFields(ranUe.Ran.AnType)
 
@@ -895,7 +924,28 @@ func (ue *AmfUe) SelectSecurityAlg(intOrder, encOrder []uint8) error {
 }
 
 func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
-	ue.SetRegistrationAcceptResend(nil)
+	ue.registrationDataMu.Lock()
+	// Legacy callers can still clear unknown legacy data. A known Other owner
+	// must survive this Entry too; UDM retirement uses the strict variant below.
+	if ue.registrationDataAccess == "" ||
+		(ue.registrationDataAccess == accessType && ue.registrationDataRequest == ue.RegistrationRequest) {
+		ue.clearRegistrationFieldsLocked()
+	}
+	ue.registrationDataMu.Unlock()
+	ue.clearRegistrationAcceptForAccess(accessType, true)
+	if accessType == models.AccessType_NON_3_GPP_ACCESS {
+		ue.RegistrationAcceptForNon3GPPAccess = nil
+	}
+	if ranUe := ue.GetRanUe(accessType); ranUe != nil && factory.AmfConfig != nil &&
+		factory.AmfConfig.Configuration != nil {
+		ranUe.UeContextRequest = factory.AmfConfig.Configuration.DefaultUECtxReq
+	}
+	ue.clearOnGoingForAccess(accessType)
+}
+
+// clearRegistrationFieldsLocked requires registrationDataMu. NAS security keys
+// and the Other access's typed registration-accept buffer are not single-slot data.
+func (ue *AmfUe) clearRegistrationFieldsLocked() {
 	ue.RegistrationRequest = nil
 	ue.DeferredDeregistrationRequest = nil
 	ue.RegistrationType5GS = 0
@@ -903,17 +953,9 @@ func (ue *AmfUe) ClearRegistrationRequestData(accessType models.AccessType) {
 	ue.AuthFailureCauseSynchFailureTimes = 0
 	ue.IdentityRequestSendTimes = 0
 	ue.ServingAmfChanged = false
-	ue.RegistrationAcceptForNon3GPPAccess = nil
-	ue.SetRegistrationAcceptResend(nil)
-	if ranUe := ue.GetRanUe(accessType); ranUe != nil {
-		ranUe.UeContextRequest = factory.AmfConfig.Configuration.DefaultUECtxReq
-	}
 	ue.RetransmissionOfInitialNASMsg = false
-	ue.onGoingMu.Lock()
-	if onGoing := ue.onGoing[accessType]; onGoing != nil {
-		onGoing.Procedure = OnGoingProcedureNothing
-	}
-	ue.onGoingMu.Unlock()
+	ue.registrationDataAccess = ""
+	ue.registrationDataRequest = nil
 }
 
 func (ue *AmfUe) SetOnGoing(anType models.AccessType, onGoing *OnGoing) {
@@ -943,7 +985,10 @@ func (ue *AmfUe) OnGoing(anType models.AccessType) OnGoing {
 	return OnGoing{Procedure: OnGoingProcedureNothing}
 }
 
+// RemoveAmPolicyAssociation commits after NF I/O with a short L; callers hold no L.
 func (ue *AmfUe) RemoveAmPolicyAssociation() {
+	ue.Lock.Lock()
+	defer ue.Lock.Unlock()
 	ue.AmPolicyAssociation = nil
 	ue.PolicyAssociationId = ""
 }
@@ -1158,17 +1203,95 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 
 // SM Context realted function
 func (ue *AmfUe) StoreSmContext(pduSessionID int32, smContext *SmContext) {
-	if smContext != nil {
-		business_metrics.IncrPduSessionEventCounter(string(smContext.accessType), business_metrics.PDU_SESSION_CREATION_EVENT)
+	ue.TryStoreSmContext(pduSessionID, smContext)
+}
+
+// TryStoreSmContext linearizes publication with closure under R. No NF I/O.
+// A false outcome must not be reported as successful creation by a producer.
+func (ue *AmfUe) TryStoreSmContext(pduSessionID int32, smContext *SmContext) bool {
+	return ue.storeSmContextAdmitted(pduSessionID, smContext, false)
+}
+
+// PublishSmContextIfAbsent is the create-response commit. A context published
+// while NF I/O was in flight wins; no replacement or duplicate creation metric.
+func (ue *AmfUe) PublishSmContextIfAbsent(pduSessionID int32, smContext *SmContext) bool {
+	return ue.storeSmContextAdmitted(pduSessionID, smContext, true)
+}
+
+func (ue *AmfUe) storeSmContextAdmitted(pduSessionID int32, smContext *SmContext, absent bool) bool {
+	ue.RanUeMu.Lock()
+	defer ue.RanUeMu.Unlock()
+	if smContext == nil {
+		return false
 	}
-	ue.SmContextList.Store(pduSessionID, smContext)
+	smContext.mu.RLock()
+	defer smContext.mu.RUnlock()
+	if !ue.AccessAdmittedLocked(smContext.accessType) {
+		return false
+	}
+	if absent {
+		if _, loaded := ue.SmContextList.LoadOrStore(pduSessionID, smContext); loaded {
+			return false
+		}
+	} else {
+		ue.SmContextList.Store(pduSessionID, smContext)
+	}
+	business_metrics.IncrPduSessionEventCounter(string(smContext.accessType), business_metrics.PDU_SESSION_CREATION_EVENT)
+	return true
 }
 
+// CompareAndDeleteSmContext removes only expected's current pool entry. It needs
+// no UE lock; expected.mu is held across validation, CAS and release accounting so
+// an access migration cannot change the metrics label during the deletion.
+// Callers must not hold expected.mu. A false result has no metrics side effects.
+// A removed pointer must not be republished as a new context lifetime.
+// An optional identity additionally guards resource/NF/access changes in place,
+// under the same SM read lock as the pointer CAS. Pointer ownership does not
+// identify instances of asynchronous SBI callbacks.
+func (ue *AmfUe) CompareAndDeleteSmContext(
+	pduSessionID int32,
+	expected *SmContext,
+	identity ...SMCleanupIdentity,
+) bool {
+	if expected == nil {
+		return false
+	}
+	expected.mu.RLock()
+	defer expected.mu.RUnlock()
+	if len(identity) > 1 || (len(identity) == 1 && expected.cleanupIdentityLocked() != identity[0]) {
+		return false
+	}
+	return ue.compareAndDeleteSmContextLocked(pduSessionID, expected)
+}
+
+// compareAndDeleteSmContextLocked requires expected.mu to be read-locked.
+func (ue *AmfUe) compareAndDeleteSmContextLocked(pduSessionID int32, expected *SmContext) bool {
+	if expected.pduSessionID != pduSessionID || !ue.SmContextList.CompareAndDelete(pduSessionID, expected) {
+		return false
+	}
+	business_metrics.IncrPduSessionEventCounter(string(expected.accessType), business_metrics.PDU_SESSION_RELEASE_EVENT)
+	return true
+}
+
+// DeleteSmContext retains the ID-based API for synchronous callers. It captures
+// the current pointer and validates its access under the same lock as deletion.
+// Callers completing old work must use CompareAndDeleteSmContext with their
+// original pointer; this lookup cannot establish asynchronous request identity.
 func (ue *AmfUe) DeleteSmContext(pduSessionID int32, anType models.AccessType) {
-	business_metrics.IncrPduSessionEventCounter(string(anType), business_metrics.PDU_SESSION_RELEASE_EVENT)
-	ue.SmContextList.Delete(pduSessionID)
+	smContext, ok := ue.SmContextFindByPDUSessionID(pduSessionID)
+	if !ok || smContext == nil {
+		return
+	}
+	smContext.mu.RLock()
+	defer smContext.mu.RUnlock()
+	if smContext.accessType == anType {
+		ue.compareAndDeleteSmContextLocked(pduSessionID, smContext)
+	}
 }
 
+// DeleteAllSmContexts conditionally removes each pointer observed by Range.
+// It is not an atomic drain: callers needing an empty pool must separately
+// exclude new stores. A replacement after observation is preserved by CAS.
 func (ue *AmfUe) DeleteAllSmContexts() {
 	ue.SmContextList.Range(func(key, value interface{}) bool {
 		pduId, ok := key.(int32)
@@ -1179,7 +1302,7 @@ func (ue *AmfUe) DeleteAllSmContexts() {
 		if !ok {
 			return true
 		}
-		ue.DeleteSmContext(pduId, smCtx.AccessType())
+		ue.CompareAndDeleteSmContext(pduId, smCtx)
 		return true
 	})
 }
@@ -1303,52 +1426,33 @@ func (ue *AmfUe) startMobileReachableTimer() {
 	}
 	value := time.Duration(ue.T3512Value)*time.Second + mobileReachableTimerMargin
 	ue.GmmLog.Infof("Start mobile reachable timer (%v)", value)
-	var timer *Timer
-	timer = NewTimer(value, 0, func(int32) {}, func() {
-		ue.RanUeMu.Lock()
-		defer ue.RanUeMu.Unlock()
-		if ue.MobileReachableTimer != timer {
-			return
-		}
-		ue.MobileReachableTimer = nil
+	ue.startReachabilityTimer(&ue.MobileReachableTimer, value, func() {
 		ue.GmmLog.Infof("Mobile reachable timer expires, start implicit de-registration timer (%v)", value)
 		ue.startImplicitDeregistrationTimer(value)
-	})
-	ue.MobileReachableTimer = timer
+	}, nil)
 }
 
-// startImplicitDeregistrationTimer starts the implicit de-registration timer.  The caller must
-// hold ue.RanUeMu.
+// Caller holds RanUeMu. The callback drops RanUeMu before external procedure I/O.
 func (ue *AmfUe) startImplicitDeregistrationTimer(value time.Duration) {
-	var timer *Timer
-	timer = NewTimer(value, 0, func(int32) {}, func() {
-		ue.RanUeMu.Lock()
-		expired := ue.ImplicitDeregistrationTimer == timer
-		if expired {
-			ue.ImplicitDeregistrationTimer = nil
+	ue.startReachabilityTimer(&ue.ImplicitDeregistrationTimer, value, nil, func() {
+		if implicitDeregistration != nil {
+			implicitDeregistration(ue)
 		}
-		ue.RanUeMu.Unlock()
-		if !expired || implicitDeregistration == nil {
-			return
-		}
-		ue.GmmLog.Infof("Implicit de-registration timer expires")
-		implicitDeregistration(ue)
 	})
-	ue.ImplicitDeregistrationTimer = timer
 }
 
-// stopMobileReachableTimers stops the mobile reachable timer and the implicit de-registration
-// timer.  The caller must hold ue.RanUeMu.
+// stopMobileReachableTimers requires RanUeMu; pointer/scope clear uses timerMu.
 func (ue *AmfUe) stopMobileReachableTimers() {
-	if ue.MobileReachableTimer != nil {
-		ue.GmmLog.Infof("Stop mobile reachable timer")
-		ue.MobileReachableTimer.Stop()
-		ue.MobileReachableTimer = nil
-	}
-	if ue.ImplicitDeregistrationTimer != nil {
-		ue.GmmLog.Infof("Stop implicit de-registration timer")
-		ue.ImplicitDeregistrationTimer.Stop()
-		ue.ImplicitDeregistrationTimer = nil
+	ue.timerMu.Lock()
+	timers := []*Timer{ue.MobileReachableTimer, ue.ImplicitDeregistrationTimer}
+	ue.MobileReachableTimer, ue.ImplicitDeregistrationTimer = nil, nil
+	delete(ue.timerOwners, &ue.MobileReachableTimer)
+	delete(ue.timerOwners, &ue.ImplicitDeregistrationTimer)
+	ue.timerMu.Unlock()
+	for _, timer := range timers {
+		if timer != nil {
+			timer.Stop()
+		}
 	}
 }
 

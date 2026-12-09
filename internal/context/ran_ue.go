@@ -35,6 +35,14 @@ const (
 )
 
 type RanUe struct {
+	// removeMu serializes cleanup by concurrent Remove calls on this instance,
+	// including retired sends and NGAP identity changes. Order S -> R; never
+	// acquire S while holding R or a UE gate on the retired release path.
+	removeMu       sync.Mutex
+	removed        atomic.Bool // terminal; published after cleanup
+	retired        atomic.Pointer[RetiredRanUe]
+	retiredOutcome RetiredReleaseOutcome // under removeMu (S)
+
 	/* UE identity*/
 	RanUeNgapId         int64
 	RanUeNgapIdAssigned bool // RanUeNgapId is a RAN-UE-NGAP-ID, not the placeholder
@@ -88,7 +96,7 @@ type RanUe struct {
 
 	/* an N2 release was requested with a UE Context Release Command and the
 	   UE Context Release Complete is still outstanding */
-	ReleasePending bool
+	ReleasePending atomic.Bool
 
 	/* number of Initial Context Setup Requests sent on this connection whose
 	   Response or Failure has not been received yet */
@@ -108,7 +116,7 @@ func (ranUe *RanUe) GetAmfUe() *AmfUe {
 
 // SetAmfUe publishes the AmfUe attached to the RanUe.
 func (ranUe *RanUe) SetAmfUe(amfUe *AmfUe) {
-	if ranUe == nil {
+	if ranUe == nil || (amfUe != nil && !ranUe.CanAttach()) {
 		return
 	}
 	ranUe.amfUe.Store(amfUe)
@@ -135,9 +143,31 @@ func (ranUe *RanUe) ClearHoldingAmfUe() {
 	ranUe.SetHoldingAmfUe(nil)
 }
 
+// Remove performs terminal local cleanup once per RanUe; concurrent Remove
+// callers wait for that cleanup and any retired Write lease. Callers must not
+// hold R. Retired callers must hold no G/L/T either. Legacy handover peer
+// mutations retain their existing serialization contract.
 func (ranUe *RanUe) Remove() error {
 	if ranUe == nil {
 		return fmt.Errorf("RanUe not found in RemoveRanUe")
+	}
+	ranUe.removeMu.Lock()
+	defer ranUe.removeMu.Unlock()
+	return ranUe.removeLocked()
+}
+
+// removeLocked requires the lifetime lease (removeMu). Never acquire it under R.
+func (ranUe *RanUe) removeLocked() error {
+	if ranUe.removed.Load() {
+		return nil
+	}
+	if ticket := ranUe.retired.Load(); ticket != nil {
+		ticket.owner.RanUeMu.RLock()
+		valid := ticket.ready.Load() && ticket.matches(ranUe) && ranUe.GetAmfUe() == nil
+		ticket.owner.RanUeMu.RUnlock()
+		if !valid {
+			return fmt.Errorf("retired Remove ownership mismatch")
+		}
 	}
 	ran := ranUe.Ran
 	if ran == nil {
@@ -157,8 +187,17 @@ func (ranUe *RanUe) Remove() error {
 	ran.RanUeList.CompareAndDelete(ranUe.RanUeNgapId, ranUe)
 
 	self := GetSelf()
-	self.RanUePool.Delete(ranUe.AmfUeNgapId)
-	amfUeNGAPIDGenerator.FreeID(ranUe.AmfUeNgapId)
+	// Only the owner removed from the global pool may release its ID. A late
+	// Remove must not delete or free an ID already owned by a replacement.
+	if self.RanUePool.CompareAndDelete(ranUe.AmfUeNgapId, ranUe) {
+		amfUeNGAPIDGenerator.FreeID(ranUe.AmfUeNgapId)
+	}
+	ranUe.ReleasePending.Store(false)
+	ranUe.retiredOutcome.Pending = false
+	if ranUe.IsRetired() && !ranUe.retiredOutcome.Complete {
+		ranUe.retiredOutcome.LocalRelease = true
+	}
+	ranUe.removed.Store(true)
 	return nil
 }
 
@@ -178,6 +217,12 @@ func (ranUe *RanUe) TakeInitialContextSetupPending() bool {
 
 // DetachAmfUe clears the AmfUe link.  A reader on another goroutine that
 // takes one GetAmfUe snapshot sees either the old AmfUe or nil.
+// DetachAmfUeIf clears only the expected reverse association. It is not a
+// send/remove lease and does not grant ownership of a new RanUe lifetime.
+func (ranUe *RanUe) DetachAmfUeIf(expected *AmfUe) bool {
+	return ranUe != nil && expected != nil && ranUe.amfUe.CompareAndSwap(expected, nil)
+}
+
 func (ranUe *RanUe) DetachAmfUe() {
 	ranUe.SetAmfUe(nil)
 }
@@ -191,6 +236,16 @@ func (ranUe *RanUe) SwitchToRan(newRan *AmfRan, ranUeNgapId int64) error {
 		return fmt.Errorf("newRan is nil")
 	}
 
+	ranUe.removeMu.Lock()
+	defer ranUe.removeMu.Unlock()
+	owner := ranUe.GetAmfUe()
+	if owner != nil {
+		owner.RanUeMu.Lock()
+		defer owner.RanUeMu.Unlock()
+	}
+	if !ranUe.CanAttach() {
+		return fmt.Errorf("retired or removed RanUe")
+	}
 	oldRan := ranUe.Ran
 
 	// remove ranUe from oldRan (only its own entry, as in Remove)

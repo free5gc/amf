@@ -45,7 +45,7 @@ func TestPagingAfterReleaseWithExtensionRecommendedCellDecodes(t *testing.T) {
 		},
 	}
 	// The UE CONTEXT RELEASE COMMAND that this complete answers.
-	ranUe.ReleasePending = true
+	ranUe.ReleasePending.Store(true)
 	handleUEContextReleaseCompleteMain(ran, ranUe, nil, info, nil, nil)
 	require.NotNil(t, amfUe.InfoOnRecommendedCellsAndRanNodesForPaging)
 

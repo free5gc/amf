@@ -64,6 +64,8 @@ func (p *Processor) CreateUEContextProcedure(
 	}
 	// create the UE context in target amf
 	ue := amfSelf.NewAmfUe(ueContextID)
+	ue.RegistrationMu.Lock()
+	defer ue.RegistrationMu.Unlock()
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
 
@@ -219,8 +221,8 @@ func (p *Processor) ReleaseUEContextProcedure(ueContextID string,
 		return problemDetails
 	}
 
-	ue.Lock.Lock()
-	defer ue.Lock.Unlock()
+	ue.RegistrationMu.Lock()
+	defer ue.RegistrationMu.Unlock()
 
 	// TODO: TS 23.502 4.11.1.2.3.4
 	// If the target CN node is AMF, the AMF invokes the
@@ -635,8 +637,8 @@ func (p *Processor) RegistrationStatusUpdateProcedure(ueContextID string,
 		return nil, problemDetails
 	}
 
-	ue.Lock.Lock()
-	defer ue.Lock.Unlock()
+	ue.RegistrationMu.Lock()
+	defer ue.RegistrationMu.Unlock()
 
 	ueRegStatusUpdateRspData := new(models.Amf_Comm_UeRegStatusUpdateRspData)
 

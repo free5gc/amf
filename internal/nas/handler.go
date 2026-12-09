@@ -13,7 +13,29 @@ import (
 	nas_metrics "github.com/free5gc/util/metrics/nas"
 )
 
+// HandleNAS acquires G before attach, decode, shared NAS mutation and FSM dispatch.
 func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, initialMessage bool) {
+	handleNAS(nil, ranUe, procedureCode, nasPdu, initialMessage)
+}
+
+// HandleNASLocked requires exactly ue.G, with no L/R/T. Used after N1 import.
+func HandleNASLocked(
+	ue *amf_context.AmfUe,
+	ranUe *amf_context.RanUe,
+	procedureCode int64,
+	nasPdu []byte,
+	initialMessage bool,
+) {
+	handleNAS(ue, ranUe, procedureCode, nasPdu, initialMessage)
+}
+
+func handleNAS(
+	lockedUE *amf_context.AmfUe,
+	ranUe *amf_context.RanUe,
+	procedureCode int64,
+	nasPdu []byte,
+	initialMessage bool,
+) {
 	isNasMsgRcv := false
 	metricCause := ""
 	var nasMsg message.Message
@@ -49,15 +71,79 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 		if holdingAmfUe != nil && !holdingAmfUe.CmConnect(ranUe.Ran.AnType) {
 			// If the UE is CM-IDLE, there is no RanUE in AmfUe, so here we attach new RanUe to AmfUe.
 			amfUe = holdingAmfUe
-			gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, ranUe)
-			ranUe.ClearHoldingAmfUe()
 		} else {
 			// Assume we have an existing UE context in CM-CONNECTED state. (RanUe <-> AmfUe)
 			// We will release it if the new UE context has a valid security context(Authenticated) after NAS decoding.
 			newlyCreatedUe = amfSelf.NewAmfUe("")
 			amfUe = newlyCreatedUe
-			gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, ranUe)
 		}
+	}
+
+	if lockedUE == nil {
+		gateUE := amfUe
+		gateUE.RegistrationMu.Lock()
+		defer func() {
+			if gateUE != nil {
+				gateUE.RegistrationMu.Unlock()
+			}
+		}()
+		// Revalidate an idle holding candidate AFTER waiting for G. If another
+		// registration attached meanwhile, authenticate on an unpublished P;
+		// release C.G before acquiring P.G (never canonical -> private -> C).
+		if ranUe.GetAmfUe() == nil && ranUe.GetHoldingAmfUe() == amfUe {
+			if amfUe.IsClosing() {
+				return
+			}
+			if amfUe.Supi != "" {
+				current, ok := amfSelf.AmfUeFindBySupi(amfUe.Supi)
+				if !ok || current != amfUe {
+					return
+				}
+			}
+			needPrivate := amfUe.CmConnect(ranUe.Ran.AnType) || !amfUe.AccessAdmitted(ranUe.Ran.AnType)
+			if amfUe.SecurityContextAvailable && initialMessage {
+				verified, err := nas_security.VerifyIntegrity(amfUe, ranUe.Ran.AnType, nasPdu, true)
+				needPrivate = needPrivate || err != nil || !verified
+			}
+			if needPrivate {
+				plain, err := nas_security.DecodePlainNasNoIntegrityCheck(nasPdu)
+				if _, reg := plain.(*message.RegReq); err != nil || !reg {
+					return
+				}
+				named := amfUe
+				capability := named.UESecurityCapability
+				gateUE.RegistrationMu.Unlock()
+				gateUE = nil // constructor panic must not double-unlock the released C gate
+				newlyCreatedUe = amfSelf.NewAmfUe("")
+				amfUe = newlyCreatedUe
+				gateUE = amfUe
+				gateUE.RegistrationMu.Lock()
+				amfUe.AuthenticatingFor = named
+				amfUe.UESecurityCapability = capability
+			}
+		}
+	} else if lockedUE != amfUe {
+		return
+	}
+	// The connection may have changed while waiting for G. Never revive a closing
+	// or retired UE, and never take over a connection now owned by another UE.
+	if !amfUe.AccessAdmitted(ranUe.Ran.AnType) {
+		return
+	}
+	current := ranUe.GetAmfUe()
+	if current != nil && current != amfUe {
+		return
+	}
+	if current == nil {
+		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe, ranUe)
+		if ranUe.GetAmfUe() != amfUe {
+			return
+		}
+		if newlyCreatedUe == nil {
+			ranUe.ClearHoldingAmfUe()
+		}
+	} else if amfUe.GetRanUe(ranUe.Ran.AnType) != ranUe {
+		return
 	}
 
 	msg, integrityProtected, err := nas_security.Decode(amfUe, ranUe.Ran.AnType, nasPdu, initialMessage)
@@ -99,13 +185,12 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 	if amfUe.SecurityContextIsValid() {
 		if holdingAmfUe := ranUe.GetHoldingAmfUe(); holdingAmfUe != nil {
 			gmm_common.ClearHoldingRanUe(holdingAmfUe.GetRanUe(ranUe.Ran.AnType))
-			ranUe.ClearHoldingAmfUe()
 		}
 	}
 
 	isNasMsgRcv = true
 
-	if errDispatch := Dispatch(amfUe, ranUe.Ran.AnType, procedureCode, msg); errDispatch != nil {
+	if errDispatch := DispatchLocked(amfUe, ranUe.Ran.AnType, procedureCode, msg); errDispatch != nil {
 		amfUe.NASLog.Errorf("Handle NAS Error: %v", errDispatch)
 		isNasMsgRcv = false
 	}

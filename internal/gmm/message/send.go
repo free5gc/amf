@@ -70,7 +70,7 @@ func SendDLNASTransport(ue *context.RanUe, payloadContainerType uint8, nasPdu []
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 }
 
-func SendNotification(ue *context.RanUe, nasMsg []byte) {
+func SendNotification(ue *context.RanUe, nasMsg []byte, scopes ...context.TimerScope) {
 	isNasMsgSent := false
 	additionalCause := ""
 	defer nasMetrics.IncrMetricsSentNasMsgs(nasMetrics.NOTIFICATION, &isNasMsgSent, 0, &additionalCause)
@@ -87,6 +87,13 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 		return
 	}
 	amfUe.GmmLog.Info("Send Notification")
+	// Legacy callers still capture the pending attempt, but do not infer the
+	// logical affected access from NAS bytes. Such scope fails retirement preflight.
+	scope := context.TimerScope{Pending: amfUe.PendingN1N2Message()}
+	if len(scopes) == 1 {
+		scope = scopes[0]
+	}
+	pending := scope.Pending
 
 	if context.GetSelf().T3565Cfg.Enable {
 		cfg := context.GetSelf().T3565Cfg
@@ -105,9 +112,13 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 		}, func() {
 			amfUe.GmmLog.Warnf("T3565 Expires %d times, abort notification procedure", cfg.MaxRetryTimes)
 			if amfUe.OnGoing(models.AccessType_3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
-				callback.SendN1N2TransferFailureNotification(amfUe, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
+				callback.QueueN1N2TransferFailureNotificationFor(
+					amfUe,
+					pending,
+					models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING,
+				)
 			}
-		})
+		}, scope)
 	}
 }
 
@@ -164,7 +175,7 @@ func SendIdentityRequest(ue *context.RanUe, accessType models.AccessType, typeOf
 			amfUe.GmmLog.Warnf("T3570 Expires %d times, abort identification procedure & ongoing 5GMM procedure",
 				cfg.MaxRetryTimes)
 			gmm_common.RemoveAmfUe(amfUe, false)
-		})
+		}, context.SingleAccessTimerScope(accessType, ue))
 	}
 
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
@@ -246,13 +257,10 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 			isRetransmitted = true
 			ngap_message.SendDownlinkNasTransport(ue, retransmission, nil)
 		}, func() {
-			amfUe.Lock.Lock()
-			defer amfUe.Lock.Unlock()
-
 			amfUe.GmmLog.Warnf("T3560 Expires %d times, abort authentication procedure & ongoing 5GMM procedure",
 				cfg.MaxRetryTimes)
 			gmm_common.RemoveAmfUe(amfUe, false)
-		})
+		}, context.SingleAccessTimerScope(ran.AnType, ue))
 	}
 
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
@@ -309,7 +317,8 @@ func SendConfigurationUpdateCommand(amfUe *context.AmfUe,
 		logger.GmmLog.Error("SendConfigurationUpdateCommand: AmfUe is nil")
 		return
 	}
-	if amfUe.GetRanUe(accessType) == nil {
+	ranUe := amfUe.GetRanUe(accessType)
+	if ranUe == nil {
 		additionalCause = nasMetrics.RAN_UE_NIL_ERR
 		logger.GmmLog.Error("SendConfigurationUpdateCommand: RanUe is nil")
 		return
@@ -350,15 +359,14 @@ func SendConfigurationUpdateCommand(amfUe *context.AmfUe,
 				return
 			}
 			isRetransmitted = true
-			ngap_message.SendDownlinkNasTransport(amfUe.GetRanUe(accessType), retransmission, &mobilityRestrictionList)
+			ngap_message.SendDownlinkNasTransport(ranUe, retransmission, &mobilityRestrictionList)
 		}, func() {
 			amfUe.GmmLog.Warnf("T3555 Expires %d times, abort configuration update procedure",
 				cfg.MaxRetryTimes)
-		},
-		)
+		}, context.SingleAccessTimerScope(accessType, ranUe))
 	}
 
-	ngap_message.SendDownlinkNasTransport(amfUe.GetRanUe(accessType), nasMsg, &mobilityRestrictionList)
+	ngap_message.SendDownlinkNasTransport(ranUe, nasMsg, &mobilityRestrictionList)
 }
 
 func SendAuthenticationReject(ue *context.RanUe, eapMsg string, cause5GMM uint8, otherCause string) {
@@ -568,12 +576,9 @@ func SendSecurityModeCommand(ue *context.RanUe, accessType models.AccessType, ea
 			isRetransmitted = true
 			ngap_message.SendDownlinkNasTransport(ue, retransmission, nil)
 		}, func() {
-			amfUe.Lock.Lock()
-			defer amfUe.Lock.Unlock()
-
 			amfUe.GmmLog.Warnf("T3560 Expires %d times, abort security mode control procedure", cfg.MaxRetryTimes)
 			gmm_common.RemoveAmfUe(amfUe, false)
-		})
+		}, context.SingleAccessTimerScope(accessType, ue))
 	}
 
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
@@ -595,6 +600,16 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 	if err != nil {
 		amfUe.GmmLog.Error(err.Error())
 		return
+	}
+
+	scope := context.TimerScope{RequiredAccess: ue.Ran.AnType, RanUe: ue}
+	switch accessType {
+	case ie.AccessType_3gpp:
+		scope.AffectedAccess = context.Access3GPP
+	case ie.AccessType_Non3gpp:
+		scope.AffectedAccess = context.AccessNon3GPP
+	case ie.AccessType_3gppAndNon3gpp:
+		scope.AffectedAccess = context.AccessBoth
 	}
 
 	if context.GetSelf().T3522Cfg.Enable {
@@ -629,7 +644,7 @@ func SendDeregistrationRequest(ue *context.RanUe, accessType uint8, reRegistrati
 				amfUe.GmmLog.Warnln("UE accessType[Non3GPP] transfer to Deregistered state")
 				amfUe.State[models.AccessType_NON_3_GPP_ACCESS].Set(context.Deregistered)
 			}
-		})
+		}, scope)
 	}
 
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
@@ -737,7 +752,7 @@ func sendRegistrationAccept(
 		// the GUTI and the policy/session decisions of the original accept.
 		sendRegistrationAccept(amfUe, anType, pDUSessionStatus, reactivationResult, errPduSessionId, errCause,
 			cxtList, savedAccept, retryCount)
-	})
+	}, context.SingleAccessTimerScope(anType, ranUe))
 	if anType == models.AccessType_NON_3_GPP_ACCESS {
 		amfUe.RegistrationAcceptForNon3GPPAccess = nasMsg
 	}
@@ -745,37 +760,43 @@ func sendRegistrationAccept(
 	if context.GetSelf().T3550Cfg.Enable {
 		cfg := context.GetSelf().T3550Cfg
 		amfUe.GmmLog.Infof("Start T3550 timer")
-		amfUe.StartT3550(cfg, func(expireTimes int32, abort func() bool) {
-			if amfUe.GetRanUe(anType) == nil {
-				// TS 24.501 5.5.1.2.8 case a, 5.5.1.3.8 case a: after a lower layer failure, abort the
-				// procedure, enter 5GMM-REGISTERED and do not resend the Registration Accept
-				if abort() {
-					amfUe.GmmLog.Warnf("[NAS] UE Context released, abort retransmission of Registration Accept")
-					amfUe.State[anType].Set(context.Registered)
-					amfUe.ClearRegistrationRequestData(anType)
+		amfUe.StartT3550Scoped(
+			context.SingleAccessTimerScope(anType, ranUe),
+			cfg,
+			func(expireTimes int32, abort func() bool) {
+				if amfUe.GetRanUe(anType) == nil {
+					// TS 24.501 5.5.1.2.8 case a, 5.5.1.3.8 case a: after a lower layer failure, abort the
+					// procedure, enter 5GMM-REGISTERED and do not resend the Registration Accept
+					if abort() {
+						amfUe.GmmLog.Warnf("[NAS] UE Context released, abort retransmission of Registration Accept")
+						amfUe.State[anType].Set(context.Registered)
+						amfUe.ClearRegistrationRequestData(anType)
+					}
+				} else {
+					amfUe.GmmLog.Warnf("T3550 expires, retransmit Registration Accept (retry: %d)", expireTimes)
+					isRetransmitted := false
+					timerAdditionalCause := "Retry Registration Accept"
+					defer nasMetrics.IncrMetricsSentNasMsgs(
+						nasMetrics.REGISTRATION_ACCEPT_TIMER, &isRetransmitted, 0, &timerAdditionalCause)
+					// TS 24.501 4.4.3.1: a retransmission is protected under the next NAS COUNT
+					retransmission, errEncode := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
+					if errEncode != nil {
+						timerAdditionalCause = nasMetrics.NAS_MSG_BUILD_ERR
+						amfUe.GmmLog.Error(errEncode.Error())
+						return
+					}
+					isRetransmitted = true
+					ngap_message.SendN2Message(amfUe, anType, retransmission, cxtList, nil, nil, nil, nil)
 				}
-			} else {
-				amfUe.GmmLog.Warnf("T3550 expires, retransmit Registration Accept (retry: %d)", expireTimes)
-				isRetransmitted := false
-				timerAdditionalCause := "Retry Registration Accept"
-				defer nasMetrics.IncrMetricsSentNasMsgs(
-					nasMetrics.REGISTRATION_ACCEPT_TIMER, &isRetransmitted, 0, &timerAdditionalCause)
-				// TS 24.501 4.4.3.1: a retransmission is protected under the next NAS COUNT
-				retransmission, errEncode := nas_security.Encode(amfUe, savedAccept, anType, protectedAndCiphered)
-				if errEncode != nil {
-					timerAdditionalCause = nasMetrics.NAS_MSG_BUILD_ERR
-					amfUe.GmmLog.Error(errEncode.Error())
-					return
-				}
-				isRetransmitted = true
-				ngap_message.SendN2Message(amfUe, anType, retransmission, cxtList, nil, nil, nil, nil)
-			}
-		}, func() {
-			amfUe.GmmLog.Warnf("T3550 Expires %d times, abort retransmission of Registration Accept", cfg.MaxRetryTimes)
-			// TS 24.501 5.5.1.2.8 case c, 5.5.1.3.8 case c
-			amfUe.State[anType].Set(context.Registered)
-			amfUe.ClearRegistrationRequestData(anType)
-		}, retries)
+			},
+			func() {
+				amfUe.GmmLog.Warnf("T3550 Expires %d times, abort retransmission of Registration Accept", cfg.MaxRetryTimes)
+				// TS 24.501 5.5.1.2.8 case c, 5.5.1.3.8 case c
+				amfUe.State[anType].Set(context.Registered)
+				amfUe.ClearRegistrationRequestData(anType)
+			},
+			retries,
+		)
 	}
 
 	if anType == models.AccessType_NON_3_GPP_ACCESS && !ranUe.InitialContextSetup {

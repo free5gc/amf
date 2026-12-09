@@ -12,7 +12,21 @@ import (
 	"github.com/free5gc/util/fsm"
 )
 
+// Dispatch is for callers not already owning G. NAS uses DispatchLocked.
 func Dispatch(ue *context.AmfUe, accessType models.AccessType, procedureCode int64, msg message.Message) error {
+	if ue == nil {
+		return errors.New("nil UE")
+	}
+	ue.RegistrationMu.Lock()
+	defer ue.RegistrationMu.Unlock()
+	return DispatchLocked(ue, accessType, procedureCode, msg)
+}
+
+// DispatchLocked requires G, no UE Lock. It never bypasses NAS decode/security.
+func DispatchLocked(ue *context.AmfUe, accessType models.AccessType, procedureCode int64, msg message.Message) error {
+	if !ue.AccessAdmitted(accessType) {
+		return errors.New("access admission closed")
+	}
 	if msg == nil {
 		return errors.New("GMM message is nil")
 	}
@@ -25,9 +39,10 @@ func Dispatch(ue *context.AmfUe, accessType models.AccessType, procedureCode int
 	}
 
 	return gmm.GmmFSM.SendEvent(ue.State[accessType], gmm.GmmMessageEvent, fsm.ArgsType{
-		gmm.ArgAmfUe:         ue,
-		gmm.ArgAccessType:    accessType,
-		gmm.ArgNASMessage:    msg,
-		gmm.ArgProcedureCode: procedureCode,
+		gmm.ArgAmfUe:              ue,
+		gmm.ArgRegistrationLocked: ue,
+		gmm.ArgAccessType:         accessType,
+		gmm.ArgNASMessage:         msg,
+		gmm.ArgProcedureCode:      procedureCode,
 	}, logger.GmmLog)
 }

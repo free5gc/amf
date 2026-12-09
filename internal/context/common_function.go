@@ -81,12 +81,16 @@ func DetachSourceUeTargetUe(ranUe *RanUe) {
 		targetUe := ranUe.TargetUe
 
 		ranUe.TargetUe = nil
-		targetUe.SourceUe = nil
+		if targetUe.SourceUe == ranUe {
+			targetUe.SourceUe = nil
+		}
 	} else if ranUe.SourceUe != nil {
 		source := ranUe.SourceUe
 
 		ranUe.SourceUe = nil
-		source.TargetUe = nil
+		if source.TargetUe == ranUe {
+			source.TargetUe = nil
+		}
 	}
 }
 

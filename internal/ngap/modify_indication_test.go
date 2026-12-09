@@ -96,6 +96,7 @@ func TestModifyIndicationSmfFailureReportedAsFailed(t *testing.T) {
 	_, err := consumer.NewConsumer(struct{ app.App }{})
 	require.NoError(t, err)
 	smContext := amf_context.NewSmContext(5)
+	smContext.SetAccessType(f.ran.AnType)
 	smContext.SetSmfUri(smf.URL)
 	smContext.SetSmContextRef("sm-context-5")
 	f.amfUe.StoreSmContext(5, smContext)

@@ -9,6 +9,7 @@ import (
 
 const (
 	GmmMessageEvent           fsm.EventType = "Gmm Message"
+	UdmAccessRetireEvent      fsm.EventType = "UDM Access Retirement"
 	StartAuthEvent            fsm.EventType = "Start Authentication"
 	AuthSuccessEvent          fsm.EventType = "Authentication Success"
 	AuthErrorEvent            fsm.EventType = "Authentication Error"
@@ -24,7 +25,7 @@ const (
 
 const (
 	// The synchronous FSM transitions reuse the registration lock held by reconciliation.
-	argRegistrationLocked  string = "Registration Locked"
+	ArgRegistrationLocked  string = "Registration Locked"
 	ArgAmfUe               string = "AMF Ue"
 	ArgNASMessage          string = "NAS Message"
 	ArgProcedureCode       string = "Procedure Code"
@@ -36,6 +37,12 @@ const (
 )
 
 var transitions = fsm.Transitions{
+	{Event: UdmAccessRetireEvent, From: context.Registered, To: context.Deregistered},
+	{Event: UdmAccessRetireEvent, From: context.Authentication, To: context.Deregistered},
+	{Event: UdmAccessRetireEvent, From: context.SecurityMode, To: context.Deregistered},
+	{Event: UdmAccessRetireEvent, From: context.ContextSetup, To: context.Deregistered},
+	{Event: UdmAccessRetireEvent, From: context.DeregistrationInitiated, To: context.Deregistered},
+
 	{Event: GmmMessageEvent, From: context.Deregistered, To: context.Deregistered},
 	{Event: GmmMessageEvent, From: context.Authentication, To: context.Authentication},
 	{Event: GmmMessageEvent, From: context.SecurityMode, To: context.SecurityMode},
@@ -77,5 +84,5 @@ func init() {
 	} else {
 		GmmFSM = f
 	}
-	context.SetImplicitDeregistration(HandleImplicitDeregistration)
+	context.SetImplicitDeregistration(HandleImplicitDeregistrationLocked)
 }

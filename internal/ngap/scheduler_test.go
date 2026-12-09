@@ -475,9 +475,19 @@ func TestWorkerLogsRecoveredPanicWithStack(t *testing.T) {
 		"the log entry must carry the stack of the panicking handler")
 }
 
-// A panic raised while the UE CONTEXT RELEASE COMPLETE handler holds amfUe.Lock
-// must not leave that lock held once the worker has recovered: the next message
-// for the same UE would block the worker on it.
+type removalPanicHook struct{ message string }
+
+func (*removalPanicHook) Levels() []logrus.Level { return []logrus.Level{logrus.InfoLevel} }
+
+func (h *removalPanicHook) Fire(entry *logrus.Entry) error {
+	if entry.Message == h.message {
+		panic("injected UE removal panic")
+	}
+	return nil
+}
+
+// A panic during UE CONTEXT RELEASE COMPLETE must release both the procedure
+// gate and the legacy UE lock after worker recovery.
 func TestWorkerReleaseUeContextPanicReleasesAmfUeLock(t *testing.T) {
 	hook := captureNgapLog(t)
 	amfSelf := amf_context.GetSelf()
@@ -488,16 +498,28 @@ func TestWorkerReleaseUeContextPanicReleasesAmfUeLock(t *testing.T) {
 	amfUe := amfSelf.NewAmfUe("imsi-208930000000001")
 	amfUe.AttachRanUe(ranUe)
 	ranUe.ReleaseAction = amf_context.UeContextReleaseUeContext
-	ranUe.ReleasePending = true
-	// A nil SmContext entry makes RemoveAmfUe panic while amfUe.Lock is held.
-	// It stands in for any bug on that path.
-	amfUe.SmContextList.Store(int32(1), (*amf_context.SmContext)(nil))
+	ranUe.ReleasePending.Store(true)
+	// Inject at Remove's final log while RegistrationMu is still held. Conditional
+	// SM deletion tolerates nil entries, so nil is no longer a panic fixture.
+	ctxLogger := logger.CtxLog.Logger
+	previousHooks := ctxLogger.ReplaceHooks(logrus.LevelHooks{})
+	panicHooks := logrus.LevelHooks{}
+	for level, hooks := range previousHooks {
+		panicHooks[level] = append([]logrus.Hook(nil), hooks...)
+	}
+	panicHooks.Add(&removalPanicHook{message: "AmfUe[" + amfUe.Supi + "] is removed"})
+	ctxLogger.ReplaceHooks(panicHooks)
+	t.Cleanup(func() { ctxLogger.ReplaceHooks(previousHooks) })
 
 	runPanicThenMarker(t, func() {
 		handleUEContextReleaseCompleteMain(ran, ranUe, nil, nil, nil, nil)
 	})
 
-	require.NotNil(t, recoveredPanicEntry(hook), "the release handler must panic inside RemoveAmfUe")
+	entry := recoveredPanicEntry(hook)
+	require.NotNil(t, entry, "the release handler must panic inside RemoveAmfUe")
+	require.Contains(t, entry.Message, "injected UE removal panic")
 	require.True(t, amfUe.Lock.TryLock(), "amfUe.Lock is still held after the recovered panic")
 	amfUe.Lock.Unlock()
+	require.True(t, amfUe.RegistrationMu.TryLock(), "RegistrationMu is still held after the recovered panic")
+	amfUe.RegistrationMu.Unlock()
 }

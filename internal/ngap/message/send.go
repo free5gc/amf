@@ -254,7 +254,7 @@ func SendUEContextReleaseCommand(ue *context.RanUe, action context.RelAction, ca
 		return
 	}
 	ue.ReleaseAction = action
-	ue.ReleasePending = true
+	ue.ReleasePending.Store(true)
 	amfUe := ue.GetAmfUe()
 	if amfUe != nil && ue.Ran != nil {
 		amfUe.ReleaseCause[ue.Ran.AnType] = &context.CauseAll{
@@ -873,7 +873,7 @@ func SendDownlinkRanStatusTransfer(ue *context.RanUe, container ngapType.RANStat
 // is associated with non-3GPP access, the AMF sends a Paging message with associated access "non-3GPP" to
 // NG-RAN node(s) via 3GPP access.
 // more paging policy with 3gpp/non-3gpp access is described in TS 23.501 5.6.8
-func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
+func SendPaging(ue *context.AmfUe, ngapBuf []byte, scopes ...context.TimerScope) {
 	isPagingSent := false
 	additionalCause := ""
 	defer ngap_metrics.IncrMetricsSentMsg(ngap_metrics.PAGING, &isPagingSent, emptyCause, &additionalCause)
@@ -895,6 +895,12 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 	// }
 	taiList := ue.RegistrationArea[models.AccessType_3_GPP_ACCESS]
 
+	scope := context.TimerScope{Pending: ue.PendingN1N2Message()}
+	if len(scopes) == 1 {
+		scope = scopes[0]
+	}
+	pending := scope.Pending
+
 	if context.GetSelf().T3513Cfg.Enable {
 		cfg := context.GetSelf().T3513Cfg
 		ue.GmmLog.Infof("Start T3513 timer")
@@ -913,9 +919,13 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 		}, func() {
 			ue.GmmLog.Warnf("T3513 expires %d times, abort paging procedure", cfg.MaxRetryTimes)
 			if ue.OnGoing(models.AccessType_3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
-				callback.SendN1N2TransferFailureNotification(ue, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
+				callback.QueueN1N2TransferFailureNotificationFor(
+					ue,
+					pending,
+					models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING,
+				)
 			}
-		})
+		}, scope)
 	}
 
 	context.GetSelf().AmfRanPool.Range(func(key, value interface{}) bool {

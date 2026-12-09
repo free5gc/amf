@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -43,12 +44,14 @@ var (
 // corePeers stands in for the NRF, AUSF, PCF, SMF and UDM over HTTP/2 cleartext and records each request.
 // Its AUSF runs 5G AKA with one fixed vector: a UE that answers with akaResStar authenticates as supi.
 type corePeers struct {
+	supportRegistration atomic.Bool
 	*httptest.Server
 	supi                     string
 	mu                       sync.Mutex
 	requests                 []string
 	beforePolicyCreate       func()
 	beforeUECMDeregistration func()
+	beforeUECMRegistration   func()
 }
 
 func newCorePeers(t *testing.T, supi string) *corePeers {
@@ -59,6 +62,9 @@ func newCorePeers(t *testing.T, supi string) *corePeers {
 		peers.mu.Lock()
 		peers.requests = append(peers.requests, r.Method+" "+r.URL.Path)
 		peers.mu.Unlock()
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/nudm-uecm/") && peers.beforeUECMRegistration != nil {
+			peers.beforeUECMRegistration()
+		}
 		status, body := http.StatusOK, ""
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/nnrf-disc/"):
@@ -102,12 +108,26 @@ func newCorePeers(t *testing.T, supi string) *corePeers {
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
+		case peers.supportRegistration.Load() && strings.HasPrefix(r.URL.Path, "/nudm-"):
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sdm-subscriptions"):
+				status = http.StatusCreated
+				body = `{"subscriptionId":"admission-sdm","nfInstanceId":"AMF-1",` +
+					`"callbackReference":"http://amf/callback","monitoredResourceUris":[]}`
+			case r.Method == http.MethodGet:
+				body = `{}`
+			default:
+				status = http.StatusNoContent
+			}
 		default:
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
+		if body == "" {
+			return
+		}
 		if _, err := w.Write([]byte(body)); err != nil {
 			t.Error(err)
 		}

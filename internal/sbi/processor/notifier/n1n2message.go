@@ -20,30 +20,85 @@ func init() {
 }
 
 func SendN1N2TransferFailureNotification(ue *amf_context.AmfUe, cause models.Amf_Comm_N1N2MessageTransferCause) {
-	if ue.N1N2Message == nil {
-		return
+	SendN1N2TransferFailureNotificationFor(ue, ue.PendingN1N2Message(), cause)
+}
+
+// SendN1N2TransferFailureNotificationFor sends the captured attempt and clears
+// only that attempt after success. No UE lock is held across HTTP I/O.
+func SendN1N2TransferFailureNotificationFor(
+	ue *amf_context.AmfUe,
+	n1n2Message *amf_context.N1N2Message,
+	cause models.Amf_Comm_N1N2MessageTransferCause,
+) {
+	if send := PrepareN1N2TransferFailureNotificationFor(ue, n1n2Message, cause); send != nil {
+		send()
 	}
-	n1n2Message := ue.N1N2Message
-	uri := n1n2Message.Request.JsonData.N1n2FailureTxfNotifURI
-	if n1n2Message.Status == models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE && uri != "" {
-		configuration := Namf_Communication.NewConfiguration()
-		client := Namf_Communication.NewAPIClient(configuration)
+}
 
-		n1N2MsgTxfrFailureNotificationReq := Namf_Communication.N1N2TransferFailureNotificationRequest{
-			RequestBody: &models.Amf_Comm_N1N2MsgTxfrFailureNotification{
-				Cause:          cause,
-				N1n2MsgDataUri: n1n2Message.ResourceUri,
-			},
+// Queue captures ownership synchronously, before the caller replaces pending.
+// HTTP runs in an unjoined worker owning no UE lock/gate; this is not recovery
+// storage. NF failure retains the existing diagnostic-only/no-retry behavior.
+func QueueN1N2TransferFailureNotificationFor(
+	ue *amf_context.AmfUe,
+	expected *amf_context.N1N2Message,
+	cause models.Amf_Comm_N1N2MessageTransferCause,
+) {
+	if send := PrepareN1N2TransferFailureNotificationFor(ue, expected, cause); send != nil {
+		go send()
+	}
+}
+
+// Prepare performs no I/O. The immutable attempt, URI and resource are captured
+// while current. Later replacement must neither cancel an owed failure notice
+// nor be cleared when that old request succeeds.
+func PrepareN1N2TransferFailureNotificationFor(
+	ue *amf_context.AmfUe,
+	expected *amf_context.N1N2Message,
+	cause models.Amf_Comm_N1N2MessageTransferCause,
+) func() {
+	if ue == nil || expected == nil || ue.PendingN1N2Message() != expected {
+		return nil
+	}
+	send := PrepareN1N2TransferFailureNotificationResult(ue, expected, cause)
+	if send == nil {
+		return nil
+	}
+	return func() {
+		if err := send(context.Background()); err != nil {
+			HttpLog.Warn("N1N2 transfer failure notification failed")
 		}
+	}
+}
 
-		_, err := client.N1N2MessageCollectionCollectionApi.
-			N1N2TransferFailureNotification(context.Background(), uri, &n1N2MsgTxfrFailureNotificationReq)
-
+// Result variant accepts an exact stopped-timer pending snapshot owned by the
+// retirement operation, even if it has since been replaced. The immutable old
+// attempt still owes notification; only successful pointer CAS can clear pending.
+// The legacy wrapper above additionally requires current ownership at capture.
+func PrepareN1N2TransferFailureNotificationResult(
+	ue *amf_context.AmfUe,
+	expected *amf_context.N1N2Message,
+	cause models.Amf_Comm_N1N2MessageTransferCause,
+) func(context.Context) error {
+	if ue == nil || expected == nil || expected.Request.JsonData == nil {
+		return nil
+	}
+	uri := expected.Request.JsonData.N1n2FailureTxfNotifURI
+	if expected.Status != models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE || uri == "" {
+		return nil
+	}
+	resource := expected.ResourceUri
+	return func(parent context.Context) error {
+		client := Namf_Communication.NewAPIClient(Namf_Communication.NewConfiguration())
+		req := Namf_Communication.N1N2TransferFailureNotificationRequest{
+			RequestBody: &models.Amf_Comm_N1N2MsgTxfrFailureNotification{Cause: cause, N1n2MsgDataUri: resource},
+		}
+		_, err := client.N1N2MessageCollectionCollectionApi.N1N2TransferFailureNotification(parent, uri, &req)
 		if err != nil {
 			HttpLog.Errorln(err.Error())
 		} else {
-			ue.N1N2Message = nil
+			ue.CompareAndClearN1N2Message(expected)
 		}
+		return err
 	}
 }
 

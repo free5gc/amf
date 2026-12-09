@@ -22,7 +22,14 @@ func DeRegistered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	case fsm.EntryEvent:
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
 		accessType := args[ArgAccessType].(models.AccessType)
-		amfUe.ClearRegistrationRequestData(accessType)
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
+		if isUdmAccessRetirement(args) {
+			if err := amfUe.ClearOwnedRegistrationData(accessType); err != nil {
+				args[argAccessRetirementError] = err
+			}
+		} else {
+			amfUe.ClearRegistrationRequestData(accessType)
+		}
 		amfUe.GmmLog.Debugln("EntryEvent at GMM State[DeRegistered]")
 	case GmmMessageEvent:
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
@@ -36,9 +43,10 @@ func DeRegistered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 				logger.GmmLog.Errorln(err)
 			} else {
 				if errSendEvent := GmmFSM.SendEvent(state, StartAuthEvent, fsm.ArgsType{
-					ArgAmfUe:         amfUe,
-					ArgAccessType:    accessType,
-					ArgProcedureCode: procedureCode,
+					ArgRegistrationLocked: args[ArgRegistrationLocked],
+					ArgAmfUe:              amfUe,
+					ArgAccessType:         accessType,
+					ArgProcedureCode:      procedureCode,
 				}, logger.GmmLog); errSendEvent != nil {
 					logger.GmmLog.Errorln(errSendEvent)
 				}
@@ -64,11 +72,14 @@ func DeRegistered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 func Registered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	accessType := args[ArgAccessType].(models.AccessType)
 	switch event {
+	case UdmAccessRetireEvent:
+		args[argUdmAccessRetirement] = true
+
 	case fsm.EntryEvent:
 		business_metrics.IncrGmmStateGauge(string(accessType), string(state.Current()))
 		// clear stored registration request data for this registration
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
-		amfUe.GmmStateEnterTime = time.Now()
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
 		amfUe.ClearRegistrationRequestData(accessType)
 		amfUe.GmmLog.Debugln("EntryEvent at GMM State[Registered]")
 		// If we have a radio connection, and we enter the registered state, then we increase the gauge
@@ -89,9 +100,10 @@ func Registered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 				logger.GmmLog.Errorln(err)
 			} else {
 				if errSendEvent := GmmFSM.SendEvent(state, StartAuthEvent, fsm.ArgsType{
-					ArgAmfUe:         amfUe,
-					ArgAccessType:    accessType,
-					ArgProcedureCode: procedureCode,
+					ArgRegistrationLocked: args[ArgRegistrationLocked],
+					ArgAmfUe:              amfUe,
+					ArgAccessType:         accessType,
+					ArgProcedureCode:      procedureCode,
 				}, logger.GmmLog); errSendEvent != nil {
 					logger.GmmLog.Errorln(errSendEvent)
 				}
@@ -114,9 +126,10 @@ func Registered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 			}
 		case *nas_message.DeregReqUEOrig:
 			if err := GmmFSM.SendEvent(state, InitDeregistrationEvent, fsm.ArgsType{
-				ArgAmfUe:      amfUe,
-				ArgAccessType: accessType,
-				ArgNASMessage: msg,
+				ArgRegistrationLocked: args[ArgRegistrationLocked],
+				ArgAmfUe:              amfUe,
+				ArgAccessType:         accessType,
+				ArgNASMessage:         msg,
 			}, logger.GmmLog); err != nil {
 				logger.GmmLog.Errorln(err)
 			}
@@ -134,7 +147,7 @@ func Registered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		logger.GmmLog.Debugln(event)
 	case fsm.ExitEvent:
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
-		entryTime := amfUe.GmmStateEnterTime
+		entryTime := amfUe.GmmStateEntryTime(accessType)
 		logger.GmmLog.Debugln(event)
 		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), entryTime)
 		// As we are no longer considered registered, we decrease the ue connectivity counter
@@ -150,10 +163,13 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	var amfUe *context.AmfUe
 	accessType := args[ArgAccessType].(models.AccessType)
 	switch event {
+	case UdmAccessRetireEvent:
+		args[argUdmAccessRetirement] = true
+
 	case fsm.EntryEvent:
 		business_metrics.IncrGmmStateGauge(string(accessType), string(state.Current()))
 		amfUe = args[ArgAmfUe].(*context.AmfUe)
-		amfUe.GmmStateEnterTime = time.Now()
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
 		amfUe.GmmLog.Debugln("EntryEvent at GMM State[Authentication]")
 		fallthrough
 	case AuthRestartEvent:
@@ -163,8 +179,9 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		pass, err := AuthenticationProcedure(amfUe, accessType)
 		if err != nil {
 			if errSendEvent := GmmFSM.SendEvent(state, AuthErrorEvent, fsm.ArgsType{
-				ArgAmfUe:      amfUe,
-				ArgAccessType: accessType,
+				ArgRegistrationLocked: args[ArgRegistrationLocked],
+				ArgAmfUe:              amfUe,
+				ArgAccessType:         accessType,
 			}, logger.GmmLog); errSendEvent != nil {
 				logger.GmmLog.Errorln(errSendEvent)
 			}
@@ -173,7 +190,7 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 			if errSendEvent := GmmFSM.SendEvent(state, AuthSuccessEvent, fsm.ArgsType{
 				ArgAmfUe:              amfUe,
 				ArgAccessType:         accessType,
-				argRegistrationLocked: args[argRegistrationLocked],
+				ArgRegistrationLocked: args[ArgRegistrationLocked],
 			}, logger.GmmLog); errSendEvent != nil {
 				logger.GmmLog.Errorln(errSendEvent)
 			}
@@ -209,8 +226,9 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 					state,
 					AuthRestartEvent,
 					fsm.ArgsType{
-						ArgAmfUe:      amfUe,
-						ArgAccessType: accessType,
+						ArgRegistrationLocked: args[ArgRegistrationLocked],
+						ArgAmfUe:              amfUe,
+						ArgAccessType:         accessType,
 					}, logger.GmmLog,
 				)
 				if errSendEvent != nil {
@@ -272,10 +290,8 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		// clear authentication related data at exit
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
 		amfUe.GmmLog.Debugln(event)
-		amfUe.AuthenticationCtx = nil
-		amfUe.AuthFailureCauseSynchFailureTimes = 0
-		amfUe.IdentityRequestSendTimes = 0
-		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), amfUe.GmmStateEnterTime)
+		amfUe.ClearAuthenticationDataForAccess(accessType, !isUdmAccessRetirement(args))
+		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), amfUe.GmmStateEntryTime(accessType))
 	default:
 		logger.GmmLog.Errorf("Unknown event [%+v]", event)
 	}
@@ -284,10 +300,13 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	accessType := args[ArgAccessType].(models.AccessType)
 	switch event {
+	case UdmAccessRetireEvent:
+		args[argUdmAccessRetirement] = true
+
 	case fsm.EntryEvent:
 		business_metrics.IncrGmmStateGauge(string(accessType), string(state.Current()))
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
-		amfUe.GmmStateEnterTime = time.Now()
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
 		// set log information
 		amfUe.UpdateLogFields(accessType)
 
@@ -298,7 +317,7 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 				ArgAmfUe:              amfUe,
 				ArgAccessType:         accessType,
 				ArgNASMessage:         amfUe.RegistrationRequest,
-				argRegistrationLocked: args[argRegistrationLocked],
+				ArgRegistrationLocked: args[ArgRegistrationLocked],
 			}, logger.GmmLog); err != nil {
 				logger.GmmLog.Errorln(err)
 			}
@@ -312,8 +331,9 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 				amfUe.GmmLog.Errorf("Select security algorithm failed: %s", err)
 				gmm_message.SendRegistrationReject(amfUe.GetRanUe(accessType), ie.Cause5GMM_UESecCapabilitiesMismatch, "")
 				err = GmmFSM.SendEvent(state, SecurityModeFailEvent, fsm.ArgsType{
-					ArgAmfUe:      amfUe,
-					ArgAccessType: accessType,
+					ArgRegistrationLocked: args[ArgRegistrationLocked],
+					ArgAmfUe:              amfUe,
+					ArgAccessType:         accessType,
 				}, logger.GmmLog)
 				if err != nil {
 					logger.GmmLog.Errorln(err)
@@ -339,8 +359,9 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 				logger.GmmLog.Errorln(err)
 			}
 			err := GmmFSM.SendEvent(state, SecurityModeFailEvent, fsm.ArgsType{
-				ArgAmfUe:      amfUe,
-				ArgAccessType: accessType,
+				ArgRegistrationLocked: args[ArgRegistrationLocked],
+				ArgAmfUe:              amfUe,
+				ArgAccessType:         accessType,
 			}, logger.GmmLog)
 			if err != nil {
 				logger.GmmLog.Errorln(err)
@@ -372,7 +393,7 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		logger.GmmLog.Debugln(event)
 	case fsm.ExitEvent:
 		logger.GmmLog.Debugln(event)
-		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEnterTime
+		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEntryTime(accessType)
 		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), entryTime)
 		return
 	default:
@@ -383,30 +404,34 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	accessType := args[ArgAccessType].(models.AccessType)
 	switch event {
+	case UdmAccessRetireEvent:
+		args[argUdmAccessRetirement] = true
+
 	case fsm.EntryEvent:
 		business_metrics.IncrGmmStateGauge(string(accessType), string(state.Current()))
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
-		amfUe.GmmStateEnterTime = time.Now()
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
 		gmmMessage := args[ArgNASMessage]
 		amfUe.GmmLog.Debugln("EntryEvent at GMM State[ContextSetup]")
 
 		switch message := gmmMessage.(type) {
 		case *nas_message.RegReq:
-			amfUe.RegistrationRequest = message
+			amfUe.SetRegistrationRequestForAccess(accessType, message)
 			if amfUe.AuthenticatingFor != nil && continueOnStoredContext(amfUe, accessType) {
 				return
 			}
 			switch amfUe.RegistrationType5GS {
 			case ie.RegType_InitialReg:
-				runInitialRegistration(state, amfUe, accessType, args[argRegistrationLocked] == amfUe)
+				runInitialRegistration(state, amfUe, accessType, args[ArgRegistrationLocked] == amfUe)
 			case ie.RegType_MobilityRegUpdating:
 				fallthrough
 			case ie.RegType_PeriodicRegUpdating:
 				if err := HandleMobilityAndPeriodicRegistrationUpdating(amfUe, accessType); err != nil {
 					logger.GmmLog.Errorln(err)
 					err = GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
-						ArgAmfUe:      amfUe,
-						ArgAccessType: accessType,
+						ArgRegistrationLocked: args[ArgRegistrationLocked],
+						ArgAmfUe:              amfUe,
+						ArgAccessType:         accessType,
 					}, logger.GmmLog)
 					if err != nil {
 						logger.GmmLog.Errorln(err)
@@ -436,15 +461,16 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 			} else {
 				switch amfUe.RegistrationType5GS {
 				case ie.RegType_InitialReg:
-					runInitialRegistration(state, amfUe, accessType, false)
+					runInitialRegistration(state, amfUe, accessType, args[ArgRegistrationLocked] == amfUe)
 				case ie.RegType_MobilityRegUpdating:
 					fallthrough
 				case ie.RegType_PeriodicRegUpdating:
 					if err2 := HandleMobilityAndPeriodicRegistrationUpdating(amfUe, accessType); err2 != nil {
 						logger.GmmLog.Errorln(err2)
 						err2 = GmmFSM.SendEvent(state, ContextSetupFailEvent, fsm.ArgsType{
-							ArgAmfUe:      amfUe,
-							ArgAccessType: accessType,
+							ArgRegistrationLocked: args[ArgRegistrationLocked],
+							ArgAmfUe:              amfUe,
+							ArgAccessType:         accessType,
 						}, logger.GmmLog)
 						if err2 != nil {
 							logger.GmmLog.Errorln(err2)
@@ -501,7 +527,7 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		}
 	case fsm.ExitEvent:
 		logger.GmmLog.Debugln(event)
-		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEnterTime
+		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEntryTime(accessType)
 		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), entryTime)
 	default:
 		logger.GmmLog.Errorf("Unknown event [%+v]", event)
@@ -528,9 +554,13 @@ func runInitialRegistration(state *fsm.State, ue *context.AmfUe, accessType mode
 func DeregisteredInitiated(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	accessType := args[ArgAccessType].(models.AccessType)
 	switch event {
+	case UdmAccessRetireEvent:
+		args[argUdmAccessRetirement] = true
+
 	case fsm.EntryEvent:
 		business_metrics.IncrGmmStateGauge(string(accessType), string(state.Current()))
 		amfUe := args[ArgAmfUe].(*context.AmfUe)
+		amfUe.RecordGmmStateEntry(accessType, time.Now())
 		gmmMessage, ok := args[ArgNASMessage].(*nas_message.DeregReqUEOrig)
 		if !ok {
 			amfUe.GmmLog.Errorf("expected deregistration request, got %T", args[ArgNASMessage])
@@ -558,7 +588,7 @@ func DeregisteredInitiated(state *fsm.State, event fsm.EventType, args fsm.ArgsT
 	case DeregistrationAcceptEvent:
 		logger.GmmLog.Debugln(event)
 	case fsm.ExitEvent:
-		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEnterTime
+		entryTime := args[ArgAmfUe].(*context.AmfUe).GmmStateEntryTime(accessType)
 		business_metrics.DecrGmmStateGauge(string(accessType), string(state.Current()), entryTime)
 		logger.GmmLog.Debugln(event)
 	default:

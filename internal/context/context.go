@@ -365,17 +365,29 @@ func (context *AMFContext) DeleteEventSubscription(subscriptionID string) {
 	}
 }
 
+// AddAmfUeToUePool requires G or exclusive ownership before publication.
+// R publishes the permanent non-private marker and rejects closing contexts.
 func (context *AMFContext) AddAmfUeToUePool(ue *AmfUe, supi string) {
 	if len(supi) == 0 {
 		logger.CtxLog.Errorf("Supi is nil")
 	}
+	ue.RanUeMu.Lock()
+	defer ue.RanUeMu.Unlock()
+	if ue.closing {
+		return
+	}
 	ue.Supi = supi
+	ue.published = true
 	context.UePool.Store(ue.Supi, ue)
 }
 
 func (context *AMFContext) NewAmfUe(supi string) *AmfUe {
 	ue := AmfUe{}
 	ue.init()
+	// Before publication or any timer producer: no legacy callback can be in flight.
+	ue.RegistrationMu.Lock()
+	defer ue.RegistrationMu.Unlock()
+	ue.EnableTimerCallbackFenceLocked()
 
 	if supi != "" {
 		context.AddAmfUeToUePool(&ue, supi)

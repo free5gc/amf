@@ -185,6 +185,9 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 		}
 	}
 
+	if !ue.AccessAdmitted(anType) {
+		return nil, "", &models.ProblemDetails{Status: http.StatusNotFound, Cause: "CONTEXT_NOT_FOUND"}, nil
+	}
 	onGoing := ue.OnGoing(anType)
 	// 4xx response cases
 	// TODO: Error Status 307, 403 in TS29.518 Table 6.1.3.5.3.1-3
@@ -234,7 +237,13 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 
 	if onGoing.Procedure == context.OnGoingProcedurePaging {
 		ue.StopT3513()
-		callback.SendN1N2TransferFailureNotification(ue, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
+		pending := ue.PendingN1N2Message()
+		// Failure HTTP must not extend L or wait for G; exact snapshot owns its cleanup.
+		callback.QueueN1N2TransferFailureNotificationFor(
+			ue,
+			pending,
+			models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING,
+		)
 	}
 	// UE is CM-Connected
 	if ranUe := ue.GetRanUe(anType); ranUe != nil {
@@ -399,7 +408,9 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 				Status:      n1n2MessageTransferRspData.Cause,
 				ResourceUri: locationHeader,
 			}
-			ue.N1N2Message = &message
+			if !ue.TrySetPendingN1N2Message(&message, models.AccessType_3_GPP_ACCESS, context.AccessMaskFor(anType)) {
+				return nil, "", &models.ProblemDetails{Status: http.StatusNotFound, Cause: "CONTEXT_NOT_FOUND"}, nil
+			}
 			ue.SetOnGoing(anType, &context.OnGoing{
 				Procedure: context.OnGoingProcedurePaging,
 				Ppi:       requestData.Ppi,
@@ -412,7 +423,7 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 			pkg, err := ngap_message.BuildPaging(ue, pagingPriority, false)
 			if err != nil {
 				logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
-				ue.N1N2Message = nil
+				ue.CompareAndClearN1N2Message(&message)
 				ue.SetOnGoing(anType, &context.OnGoing{
 					Procedure: context.OnGoingProcedureNothing,
 				})
@@ -424,7 +435,13 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 
 				return nil, "", problemDetails, nil
 			}
-			ngap_message.SendPaging(ue, pkg)
+			ngap_message.SendPaging(ue,
+				pkg,
+				context.TimerScope{
+					RequiredAccess: models.AccessType_3_GPP_ACCESS,
+					AffectedAccess: context.AccessMaskFor(anType),
+					Pending:        &message,
+				})
 		}
 		// TODO: WAITING_FOR_ASYNCHRONOUS_TRANSFER
 		return n1n2MessageTransferRspData, locationHeader, nil, nil
@@ -443,13 +460,22 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 					Status:      n1n2MessageTransferRspData.Cause,
 					ResourceUri: locationHeader,
 				}
-				ue.N1N2Message = &message
+				if !ue.TrySetPendingN1N2Message(&message, models.AccessType_3_GPP_ACCESS, context.AccessMaskFor(anType)) {
+					return nil, "", &models.ProblemDetails{Status: http.StatusNotFound, Cause: "CONTEXT_NOT_FOUND"}, nil
+				}
 				nasMsg, err := gmm_message.BuildNotification(ue, models.AccessType_NON_3_GPP_ACCESS)
 				if err != nil {
 					logger.GmmLog.Errorf("Build Notification failed : %s", err.Error())
 					return n1n2MessageTransferRspData, locationHeader, problemDetails, transferErr
 				}
-				gmm_message.SendNotification(ranUe3gpp, nasMsg)
+				gmm_message.SendNotification(ranUe3gpp,
+					nasMsg,
+					context.TimerScope{
+						RequiredAccess: models.AccessType_3_GPP_ACCESS,
+						AffectedAccess: context.AccessNon3GPP,
+						RanUe:          ranUe3gpp,
+						Pending:        &message,
+					})
 			}
 			return n1n2MessageTransferRspData, locationHeader, nil, nil
 		} else {
@@ -461,7 +487,9 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 				Status:      n1n2MessageTransferRspData.Cause,
 				ResourceUri: locationHeader,
 			}
-			ue.N1N2Message = &message
+			if !ue.TrySetPendingN1N2Message(&message, models.AccessType_3_GPP_ACCESS, context.AccessMaskFor(anType)) {
+				return nil, "", &models.ProblemDetails{Status: http.StatusNotFound, Cause: "CONTEXT_NOT_FOUND"}, nil
+			}
 
 			ue.SetOnGoing(anType, &context.OnGoing{
 				Procedure: context.OnGoingProcedurePaging,
@@ -474,7 +502,7 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 			pkg, err := ngap_message.BuildPaging(ue, pagingPriority, true)
 			if err != nil {
 				logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
-				ue.N1N2Message = nil
+				ue.CompareAndClearN1N2Message(&message)
 				ue.SetOnGoing(anType, &context.OnGoing{
 					Procedure: context.OnGoingProcedureNothing,
 				})
@@ -484,7 +512,13 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 				}
 				return nil, "", problemDetails, nil
 			}
-			ngap_message.SendPaging(ue, pkg)
+			ngap_message.SendPaging(ue,
+				pkg,
+				context.TimerScope{
+					RequiredAccess: models.AccessType_3_GPP_ACCESS,
+					AffectedAccess: context.AccessMaskFor(anType),
+					Pending:        &message,
+				})
 			return n1n2MessageTransferRspData, locationHeader, nil, nil
 		}
 	}
@@ -525,7 +559,7 @@ func (p *Processor) N1N2MessageTransferStatusProcedure(ueContextID string,
 	defer ue.Lock.Unlock()
 
 	resourceUri := amfSelf.GetIPv4Uri() + reqUri
-	n1n2Message := ue.N1N2Message
+	n1n2Message := ue.PendingN1N2Message()
 	if n1n2Message == nil || n1n2Message.ResourceUri != resourceUri {
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusNotFound,

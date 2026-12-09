@@ -55,7 +55,14 @@ func PurgeAmfUeSubscriberData(ue *context.AmfUe) {
 	}
 }
 
+// Attach wrapper: caller holds no G/L/R. The locked variant is for NAS/FSM.
 func AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe *context.AmfUe, ranUe *context.RanUe) {
+	amfUe.RegistrationMu.Lock()
+	defer amfUe.RegistrationMu.Unlock()
+	AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe, ranUe)
+}
+
+func AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe *context.AmfUe, ranUe *context.RanUe) {
 	if oldRanUe := linkNewRanUe(amfUe, ranUe); oldRanUe != nil {
 		oldRanUe.Log.Infof("Implicit Deregistration - RanUeNgapID[%d]", oldRanUe.RanUeNgapId)
 		oldRanUe.DetachAmfUe()
@@ -78,6 +85,9 @@ func linkNewRanUe(amfUe *context.AmfUe, ranUe *context.RanUe) *context.RanUe {
 	amfUe.RanUeMu.Lock()
 	defer amfUe.RanUeMu.Unlock()
 
+	if !ranUe.CanAttach() || !amfUe.AccessAdmittedLocked(ranUe.Ran.AnType) {
+		return nil
+	}
 	oldRanUe := amfUe.RanUe[ranUe.Ran.AnType]
 	if oldRanUe == nil {
 		// We don't increase in AttachRanUe because we don't want to fidle with the counters in a ngap handover procedure
@@ -101,9 +111,17 @@ func linkNewRanUe(amfUe *context.AmfUe, ranUe *context.RanUe) *context.RanUe {
 }
 
 func AttachRanUeToAmfUeAndReleaseOldHandover(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.RanUe) {
+	amfUe.RegistrationMu.Lock()
+	defer amfUe.RegistrationMu.Unlock()
+	AttachRanUeToAmfUeAndReleaseOldHandoverLocked(amfUe, sourceRanUe, targetRanUe)
+}
+
+func AttachRanUeToAmfUeAndReleaseOldHandoverLocked(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.RanUe) {
 	logger.GmmLog.Debugln("In AttachRanUeToAmfUeAndReleaseOldHandover")
 
-	linkHandoverTarget(amfUe, sourceRanUe, targetRanUe)
+	if !linkHandoverTarget(amfUe, sourceRanUe, targetRanUe) {
+		return
+	}
 	if sourceRanUe != nil {
 		sourceRanUe.DetachAmfUe()
 		causeGroup := ngap_message.CauseChoiceRadioNetwork
@@ -124,10 +142,13 @@ func AttachRanUeToAmfUeAndReleaseOldHandover(amfUe *context.AmfUe, sourceRanUe, 
 // linkHandoverTarget links targetRanUe to amfUe and, if there is a source
 // RanUe, stops the 5GMM timers, under RanUeMu as in linkNewRanUe.  The caller
 // releases the source after the lock is dropped.
-func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.RanUe) {
+func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.RanUe) bool {
 	amfUe.RanUeMu.Lock()
 	defer amfUe.RanUeMu.Unlock()
 
+	if !targetRanUe.CanAttach() || !amfUe.AccessAdmittedLocked(targetRanUe.Ran.AnType) {
+		return false
+	}
 	amfUe.AttachRanUeLocked(targetRanUe)
 	if sourceRanUe != nil {
 		if amfUe.HasT3550() {
@@ -135,6 +156,7 @@ func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.
 		}
 		StopAll5GSMMTimers(amfUe)
 	}
+	return true
 }
 
 func ClearHoldingRanUe(ranUe *context.RanUe) {

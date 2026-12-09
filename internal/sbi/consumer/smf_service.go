@@ -589,6 +589,7 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 	cause *amf_context.CauseAll, n2SmInfoType models.Smf_PDUSess_N2SmInfoType,
 	n2Info []byte,
 ) (detail *models.ProblemDetails, err error) {
+	pduSessionID := smContext.PduSessionID()
 	client := s.getPDUSessionClient(smContext.SmfUri())
 	if client == nil {
 		return nil, openapi.ReportError("smf not found")
@@ -614,7 +615,7 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 		ctx, &releaseSmContextRequest)
 
 	if localErr == nil {
-		ue.DeleteSmContext(smContext.PduSessionID(), smContext.AccessType())
+		ue.CompareAndDeleteSmContext(pduSessionID, smContext)
 	} else {
 		err = localErr
 		switch apiErr := localErr.(type) {

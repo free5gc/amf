@@ -282,16 +282,61 @@ func handleUEContextReleaseCompleteMain(ran *context.AmfRan,
 		return
 	}
 
+	if handled, err := ranUe.CompleteRetiredRelease(ran, false); handled {
+		if err != nil {
+			ran.Log.Error(err)
+		}
+		return
+	}
+
 	// TS 38.413 8.3.3 / 10.4: the UE Context Release Complete answers a UE
 	// Context Release Command. Without an outstanding command the message does
 	// not name any release this AMF started, so it must not tear the
 	// connection down.
-	if !ranUe.ReleasePending {
+	if !ranUe.ReleasePending.Load() {
 		ranUe.Log.Warnf("Ignore UE Context Release Complete (no release command was sent)")
 		return
 	}
-	ranUe.ReleasePending = false
 
+	ue := ranUe.GetAmfUe()
+	if ue != nil {
+		if ranUe.ReleaseAction == context.UeContextReleaseUeContext {
+			ran.Log.Infof("Release UE[%s] Context : Release Ue Context", ue.Supi)
+		}
+		ue.RegistrationMu.Lock()
+		if ranUe.IsRetired() {
+			ue.RegistrationMu.Unlock()
+			_, err := ranUe.CompleteRetiredRelease(ran, false)
+			if err != nil {
+				ran.Log.Error(err)
+			}
+			return
+		}
+		defer ue.RegistrationMu.Unlock()
+		// Old completion can remove only its own connection, never a replacement.
+		if ranUe.GetAmfUe() != ue {
+			return
+		}
+		if ue.GetRanUe(ran.AnType) != ranUe {
+			if ranUe.DetachAmfUeIf(ue) {
+				if err := ranUe.Remove(); err != nil {
+					ran.Log.Errorln(err)
+				}
+			}
+			return
+		}
+	}
+	if ue == nil {
+		if handled, err := ranUe.CompleteRetiredRelease(ran, false); handled {
+			if err != nil {
+				ran.Log.Error(err)
+			}
+			return
+		}
+	}
+	if !ranUe.ReleasePending.Swap(false) {
+		return
+	}
 	if userLocationInformation != nil {
 		ranUe.UpdateLocation(userLocationInformation)
 	}
@@ -402,11 +447,8 @@ func handleUEContextReleaseCompleteMain(ran *context.AmfRan,
 			ran.Log.Errorln(err.Error())
 		}
 	case context.UeContextReleaseUeContext:
-		ran.Log.Infof("Release UE[%s] Context : Release Ue Context", amfUe.Supi)
 		func() {
 			// Deferred so that a panic recovered by the worker does not leave the lock held.
-			amfUe.Lock.Lock()
-			defer amfUe.Lock.Unlock()
 			// completeUeContextRelease may have removed the AmfUe for a local
 			// release of this connection while this handler waited for the lock.
 			if ranUe.GetAmfUe() == amfUe {
@@ -444,7 +486,7 @@ func handleUEContextReleaseCompleteMain(ran *context.AmfRan,
 			ranUe.Log.Errorln("Target RanUe is nil, cannot attach the handover target")
 			return
 		}
-		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, targetRanUe)
+		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe, targetRanUe)
 		// Todo: remove indirect tunnel
 	default:
 		ran.Log.Errorf("Invalid Release Action[%d]", ranUe.ReleaseAction)
@@ -541,12 +583,16 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 	if ranUe != nil && !completeUeContextRelease(ran, ranUe) {
 		amfUe := ranUe.GetAmfUe()
 		if amfUe != nil {
+			amfUe.RegistrationMu.Lock()
 			// The fact that an amfUe having N2 connection (ranUE) is receiving
 			// an Initial UE Message indicates there is something wrong,
 			// so the ranUe with wrong RAN-UE-NGAP-IP should be cleared and detached from the amfUe.
-			gmm_common.StopAll5GSMMTimers(amfUe)
-			amfUe.DetachRanUe(ran.AnType, ranUe)
-			ranUe.DetachAmfUe()
+			if !ranUe.IsRetired() && ranUe.GetAmfUe() == amfUe && amfUe.GetRanUe(ran.AnType) == ranUe {
+				gmm_common.StopAll5GSMMTimers(amfUe)
+				amfUe.DetachRanUe(ran.AnType, ranUe)
+				ranUe.DetachAmfUe()
+			}
+			amfUe.RegistrationMu.Unlock()
 		}
 		err := ranUe.Remove()
 		if err != nil {
@@ -1292,6 +1338,10 @@ func handleUEContextReleaseRequestMain(ran *context.AmfRan,
 	pDUSessionResourceList *ngapType.PDUSessionResourceListCxtRelReq,
 	cause *ngapType.Cause,
 ) {
+	if ranUe.IsRetired() {
+		completeUeContextRelease(ran, ranUe)
+		return
+	}
 	causeGroup := ngap_message.CauseChoiceRadioNetwork
 	causeValue := ngapType.CauseRadioNetworkPresentUnspecified
 	if cause != nil {
@@ -1300,6 +1350,11 @@ func handleUEContextReleaseRequestMain(ran *context.AmfRan,
 
 	amfUe := ranUe.GetAmfUe()
 	if amfUe != nil {
+		amfUe.RegistrationMu.Lock()
+		defer amfUe.RegistrationMu.Unlock()
+		if ranUe.GetAmfUe() != amfUe || amfUe.GetRanUe(ran.AnType) != ranUe {
+			return
+		}
 		if !isLatestAmfUe(amfUe) {
 			amfUe.DetachRanUe(ran.AnType, ranUe)
 			ranUe.DetachAmfUe()
@@ -1433,6 +1488,15 @@ func handleHandoverNotifyMain(ran *context.AmfRan,
 	userLocationInformation *ngapType.UserLocationInformation,
 ) {
 	targetUe.Log.Info("Handle Handover notification")
+	owner := targetUe.GetAmfUe()
+	if owner == nil {
+		return
+	}
+	owner.RegistrationMu.Lock()
+	defer owner.RegistrationMu.Unlock()
+	if targetUe.GetAmfUe() != owner || !owner.AccessAdmitted(ran.AnType) {
+		return
+	}
 
 	// TS 38.413 8.4.3.2: HANDOVER NOTIFY completes one handover. If the target
 	// already is the UE's N2 connection, the handover has been completed and a
@@ -1497,7 +1561,7 @@ func handleHandoverNotifyMain(ran *context.AmfRan,
 			utils.SuccessMetric,
 			business_metrics.HANDOVER_EMPTY_CAUSE, targetUe.HandOverStartTime)
 		if sourceUe != nil {
-			gmm_common.AttachRanUeToAmfUeAndReleaseOldHandover(amfUe, sourceUe, targetUe)
+			gmm_common.AttachRanUeToAmfUeAndReleaseOldHandoverLocked(amfUe, sourceUe, targetUe)
 		} else {
 			// TS 38.413 8.4.3.2 and TS 23.502 4.9.1.3.3 step 5: the UE has arrived
 			// at the target. The source N2 connection was already released (e.g.
@@ -1505,7 +1569,7 @@ func handleHandoverNotifyMain(ran *context.AmfRan,
 			// the UE has no other N2 connection: make the target the UE's N2
 			// connection without releasing the source again.
 			targetUe.Log.Info("Source NG-RAN connection already released: complete the handover at the target")
-			gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, targetUe)
+			gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe, targetUe)
 			if amfUe.OnGoing(ran.AnType).Procedure == context.OnGoingProcedureN2Handover {
 				amfUe.SetOnGoing(ran.AnType, &context.OnGoing{Procedure: context.OnGoingProcedureNothing})
 			}
@@ -1898,9 +1962,10 @@ func handleHandoverRequestAcknowledgeMain(ran *context.AmfRan,
 		// Bind the RAN-UE-NGAP-ID that the target allocated. The target was
 		// not stored under the placeholder, so this is its first entry in the
 		// per-RAN list.
-		targetUe.RanUeNgapId = rANUENGAPID.Value
-		targetUe.RanUeNgapIdAssigned = true
-		ran.RanUeList.Store(targetUe.RanUeNgapId, targetUe)
+		if err := targetUe.AssignRanUeNgapID(rANUENGAPID.Value); err != nil {
+			targetUe.Log.Error(err)
+			return
+		}
 	}
 	ran.Log.Debugf("Target Ue RanUeNgapID[%d] AmfUeNgapID[%d]", targetUe.RanUeNgapId, targetUe.AmfUeNgapId)
 
@@ -2876,15 +2941,32 @@ func isLatestAmfUe(amfUe *context.AmfUe) bool {
 // UeContextReleaseUeContext), it removes the AmfUe now, as it would have done
 // on the UE CONTEXT RELEASE COMPLETE; otherwise the AmfUe is left in its GMM
 // state with no N2 connection and no timer to leave it. It reports whether the
-// RanUe is gone; if not, the caller removes the RanUe as before.
+// RanUe is gone; if not, the caller removes the RanUe as before. A retired
+// identity is always consumed here (including an ownership error), preventing
+// fallback to normal/shared cleanup; the error is logged rather than treated
+// as successful reclamation.
 func completeUeContextRelease(ran *context.AmfRan, ranUe *context.RanUe) bool {
+	if handled, err := ranUe.CompleteRetiredRelease(ran, true); handled {
+		if err != nil {
+			ran.Log.Error(err)
+		}
+		return true
+	}
 	amfUe := ranUe.GetAmfUe()
 	if !ueContextReleaseOrdered(ran, ranUe, amfUe) {
 		return false
 	}
 	ranUe.Log.Infof("Release UE[%s] Context : Release Ue Context (N2 connection released locally)", amfUe.Supi)
-	amfUe.Lock.Lock()
-	defer amfUe.Lock.Unlock()
+	amfUe.RegistrationMu.Lock()
+	if ranUe.IsRetired() {
+		amfUe.RegistrationMu.Unlock()
+		_, err := ranUe.CompleteRetiredRelease(ran, true)
+		if err != nil {
+			ran.Log.Error(err)
+		}
+		return true
+	}
+	defer amfUe.RegistrationMu.Unlock()
 	// Check again under the lock: while this call waited, the UE CONTEXT
 	// RELEASE COMPLETE (handled on another NGAP worker) or another local
 	// release may have removed the AmfUe, which must not be removed twice, or
@@ -2932,6 +3014,9 @@ type localAnRelease struct {
 // has no PDU session on this access, when ranUe is not its connection (the other side of a
 // handover), or when the AMF has ordered the release of the UE context with the connection.
 func newLocalAnRelease(ran *context.AmfRan, ranUe *context.RanUe, cause context.CauseAll) *localAnRelease {
+	if ranUe.IsRetired() {
+		return nil
+	}
 	amfUe := ranUe.GetAmfUe()
 	if amfUe == nil || amfUe.GetRanUe(ran.AnType) != ranUe {
 		return nil
@@ -3008,13 +3093,26 @@ func removeRanUeByInvalidId(ran *context.AmfRan, ranUe *context.RanUe, reason st
 		return
 	}
 
+	if ranUe.IsRetired() {
+		completeUeContextRelease(ran, ranUe)
+		return
+	}
 	ranUe.Log.Errorf("Remove RanUe by %s", reason)
 	deactivateUpConnections(ran, ranUe, ngapCause(ngap_message.CauseChoiceMisc, ngapType.CauseMiscPresentUnspecified))
 	if completeUeContextRelease(ran, ranUe) {
 		return
 	}
 	amfUe := ranUe.GetAmfUe()
-	if amfUe != nil && amfUe.GetRanUe(ran.AnType) == ranUe {
+	if amfUe != nil {
+		amfUe.RegistrationMu.Lock()
+		if ranUe.IsRetired() {
+			amfUe.RegistrationMu.Unlock()
+			completeUeContextRelease(ran, ranUe)
+			return
+		}
+		defer amfUe.RegistrationMu.Unlock()
+	}
+	if amfUe != nil && ranUe.GetAmfUe() == amfUe && amfUe.GetRanUe(ran.AnType) == ranUe {
 		if amfUe.HasT3550() {
 			amfUe.State[ranUe.Ran.AnType].Set(context.Registered)
 		}
@@ -3036,6 +3134,10 @@ func removeRanUeByInvalidUE(ran *context.AmfRan, aMFUENGAPID *ngapType.AMFUENGAP
 	if aMFUENGAPID != nil {
 		ranUe := context.GetSelf().RanUeFindByAmfUeNgapID(aMFUENGAPID.Value)
 		if ranUe != nil && ranUe.Ran == ran {
+			if ranUe.IsRetired() {
+				completeUeContextRelease(ran, ranUe)
+				return // an old retired identity must not select a replacement by the other ID
+			}
 			removeRanUeByInvalidId(ran, ranUe, fmt.Sprintf("Invalid UE ID (AmfUeNgapID: %d)", aMFUENGAPID.Value))
 		}
 	}

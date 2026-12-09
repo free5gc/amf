@@ -83,6 +83,7 @@ func TestInitialContextSetupAnswerRequiresOutstandingRequest(t *testing.T) {
 		}
 		for _, psi := range []int32{5, 6} {
 			smContext := amf_context.NewSmContext(psi)
+			smContext.SetAccessType(anType)
 			smContext.SetSmContextRef(fmt.Sprintf("psi-%d", psi))
 			smContext.SetSmfUri(server.URL)
 			amfUe.StoreSmContext(psi, smContext)

@@ -100,7 +100,7 @@ func (p *Processor) SmContextStatusNotifyProcedure(supi string, pduSessionID int
 			ue.ProducerLog.Infof("Release SmContext[%d] (Cause: %s)", pduSessionID,
 				smContextStatusNotification.StatusInfo.Cause)
 		}
-		ue.DeleteSmContext(pduSessionID, smContext.AccessType())
+		ue.CompareAndDeleteSmContext(pduSessionID, smContext)
 		if initialRequest != nil {
 			// TS 29.502 5.2.2.3.11: once the SM context is deleted in the SMF, proceed with the
 			// "initial request" (TS 24.501 5.4.5.2.5 a) 12)). CreatePDUSession takes the UE lock,
@@ -166,6 +166,9 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
 
+	if ue.IsClosing() || ue.PolicyAssociationId != polAssoID || ue.AmPolicyAssociation == nil {
+		return &models.ProblemDetails{Status: http.StatusNotFound, Cause: "CONTEXT_NOT_FOUND"}
+	}
 	ue.AmPolicyAssociation.Triggers = policyUpdate.Triggers
 	ue.RequestTriggerLocationChange = false
 
@@ -187,6 +190,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	}
 
 	if ue != nil {
+		expectedPolicy := ue.AmPolicyAssociation
 		// use go routine to write response first to ensure the order of the procedure
 		go func() {
 			defer func() {
@@ -207,6 +211,17 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 			}
 
 			// UE is CM-Connected State
+			ue.RegistrationMu.Lock()
+			defer ue.RegistrationMu.Unlock()
+			ue.Lock.Lock()
+			ownsPolicy := ue.PolicyAssociationId == polAssoID && ue.AmPolicyAssociation == expectedPolicy
+			ue.Lock.Unlock()
+			if !ownsPolicy {
+				return
+			}
+			if !ue.AccessAdmitted(models.AccessType_3_GPP_ACCESS) {
+				return
+			}
 			if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
 				gmm_message.SendConfigurationUpdateCommand(ue,
 					models.AccessType_3_GPP_ACCESS,
@@ -225,7 +240,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 					logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
 					return
 				}
-				ngap_message.SendPaging(ue, pkg)
+				ngap_message.SendPaging(ue, pkg, context.SingleAccessTimerScope(models.AccessType_3_GPP_ACCESS, nil))
 			}
 		}()
 	}
@@ -278,6 +293,14 @@ func (p *Processor) AmPolicyControlUpdateNotifyTerminateProcedure(polAssoID stri
 			}
 		}()
 
+		ue.RegistrationMu.Lock()
+		defer ue.RegistrationMu.Unlock()
+		ue.Lock.Lock()
+		current := !ue.IsClosing() && ue.PolicyAssociationId == polAssoID
+		ue.Lock.Unlock()
+		if !current {
+			return
+		}
 		problem, err := p.Consumer().AMPolicyControlDelete(ue)
 		if problem != nil {
 			logger.ProducerLog.Errorf("AM Policy Control Delete Failed Problem[%+v]", problem)
@@ -379,17 +402,25 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 			amfUe = amfSelf.NewAmfUe("")
 		}
 
+		amfUe.RegistrationMu.Lock()
+		defer amfUe.RegistrationMu.Unlock()
+		current, published := amfSelf.AmfUeFindBySupi(amfUe.Supi)
+		if amfUe.IsClosing() || (amfUe.Supi != "" && (!published || current != amfUe)) {
+			logger.CallbackLog.Warn("N1 import context closed or replaced before admission")
+			return
+		}
 		amfUe.Lock.Lock()
-		defer amfUe.Lock.Unlock()
 
 		amfUe.CopyDataFromUeContextModel(ueContext)
 
+		amfUe.Lock.Unlock()
 		currentRanUe := ran.RanUeFindByRanUeNgapID(int64(anN2ApId))
 		if currentRanUe == nil {
 			logger.CallbackLog.Warnf("RanUe not found for AnN2ApId: %d", anN2ApId)
 			return
 		}
 
+		amfUe.Lock.Lock()
 		currentRanUe.SetLocation(*registrationCtxtContainer.UserLocation)
 		amfUe.Location = *registrationCtxtContainer.UserLocation
 		currentRanUe.UeContextRequest = registrationCtxtContainer.UeContextRequest
@@ -404,10 +435,11 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 			amfUe.ConfiguredNssai = registrationCtxtContainer.ConfiguredNssai
 		}
 
-		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, currentRanUe)
+		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAnyLocked(amfUe, currentRanUe)
 
-		amf_nas.HandleNAS(
-			currentRanUe,
+		amfUe.Lock.Unlock()
+		amf_nas.HandleNASLocked(
+			amfUe, currentRanUe,
 			ngapType.ProcedureCodeInitialUEMessage,
 			n1MessageNotify.BinaryDataN1Message.Content,
 			true,

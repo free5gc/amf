@@ -1,8 +1,6 @@
 package context
 
 import (
-	"sync/atomic"
-
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/openapi/models"
 )
@@ -22,6 +20,7 @@ func (ue *AmfUe) takeTimer(field **Timer) *Timer {
 	defer ue.timerMu.Unlock()
 	timer := *field
 	*field = nil
+	delete(ue.timerOwners, field)
 	return timer
 }
 
@@ -33,13 +32,8 @@ func (ue *AmfUe) clearTimer(field **Timer, timer *Timer) bool {
 		return false
 	}
 	*field = nil
+	delete(ue.timerOwners, field)
 	return true
-}
-
-func (ue *AmfUe) holdsTimer(field **Timer, timer *Timer) bool {
-	ue.timerMu.Lock()
-	defer ue.timerMu.Unlock()
-	return *field == timer
 }
 
 func (ue *AmfUe) hasTimer(field **Timer) bool {
@@ -61,55 +55,36 @@ func (ue *AmfUe) startTimer(field **Timer, cfg factory.TimerValue,
 	expired func(expireTimes int32, abort func() bool), cancel func(),
 	initialRetryTimes ...int32,
 ) {
-	timer := newTimer(cfg.ExpireTime, cfg.MaxRetryTimes)
-	if len(initialRetryTimes) != 0 {
-		atomic.StoreInt32(&timer.expireTimes, initialRetryTimes[0])
-	}
-	abort := func() bool {
-		if !ue.clearTimer(field, timer) {
-			return false
-		}
-		timer.Stop()
-		return true
-	}
-
-	ue.timerMu.Lock()
-	replaced := *field
-	*field = timer
-	ue.timerMu.Unlock()
-	if replaced != nil {
-		replaced.Stop()
-	}
-
-	timer.start(func(expireTimes int32) {
-		if ue.holdsTimer(field, timer) {
-			expired(expireTimes, abort)
-		}
-	}, func() {
-		if ue.clearTimer(field, timer) {
-			cancel()
-		}
-	})
+	ue.startScopedTimer(field, cfg, TimerScope{}, expired, cancel, initialRetryTimes...)
 }
 
 func (ue *AmfUe) startSimpleTimer(field **Timer, cfg factory.TimerValue,
-	expired func(expireTimes int32), cancel func(),
+	expired func(expireTimes int32), cancel func(), scopes ...TimerScope,
 ) {
-	ue.startTimer(field, cfg, func(expireTimes int32, _ func() bool) {
-		expired(expireTimes)
-	}, cancel)
+	scope := firstTimerScope(scopes)
+	ue.startScopedTimer(field, cfg, scope, func(expireTimes int32, _ func() bool) { expired(expireTimes) }, cancel)
 }
 
 // StartT3513 starts the paging timer T3513, replacing (and stopping) any
 // running T3513.  expired runs on every expiry; cancel runs once after the
 // last one, when T3513 has already been cleared.
-func (ue *AmfUe) StartT3513(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3513, cfg, expired, cancel)
+func (ue *AmfUe) StartT3513(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3513, cfg, expired, cancel, scopes...)
 }
 
 // StartT3522 starts T3522 (deregistration request); see StartT3513.
-func (ue *AmfUe) StartT3522(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3522, cfg, expired, cancel)
+func (ue *AmfUe) StartT3522(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3522, cfg, expired, cancel, scopes...)
 }
 
 // StartT3550 starts T3550 (registration accept); see StartT3513.  expired
@@ -123,24 +98,44 @@ func (ue *AmfUe) StartT3550(cfg factory.TimerValue, expired func(expireTimes int
 }
 
 // StartT3555 starts T3555 (configuration update command); see StartT3513.
-func (ue *AmfUe) StartT3555(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3555, cfg, expired, cancel)
+func (ue *AmfUe) StartT3555(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3555, cfg, expired, cancel, scopes...)
 }
 
 // StartT3560 starts T3560 (authentication request, security mode command);
 // see StartT3513.
-func (ue *AmfUe) StartT3560(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3560, cfg, expired, cancel)
+func (ue *AmfUe) StartT3560(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3560, cfg, expired, cancel, scopes...)
 }
 
 // StartT3565 starts T3565 (notification); see StartT3513.
-func (ue *AmfUe) StartT3565(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3565, cfg, expired, cancel)
+func (ue *AmfUe) StartT3565(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3565, cfg, expired, cancel, scopes...)
 }
 
 // StartT3570 starts T3570 (identity request); see StartT3513.
-func (ue *AmfUe) StartT3570(cfg factory.TimerValue, expired func(expireTimes int32), cancel func()) {
-	ue.startSimpleTimer(&ue.T3570, cfg, expired, cancel)
+func (ue *AmfUe) StartT3570(
+	cfg factory.TimerValue,
+	expired func(expireTimes int32),
+	cancel func(),
+	scopes ...TimerScope,
+) {
+	ue.startSimpleTimer(&ue.T3570, cfg, expired, cancel, scopes...)
 }
 
 // HasT3550 reports whether T3550 is running, i.e. a Registration Accept is
@@ -160,10 +155,17 @@ func (ue *AmfUe) SetRegistrationAcceptResend(resend func()) {
 
 // SetRegistrationAcceptResendWithRetryCount records how to resend the pending accept, including
 // when T3550 is disabled. Clear it when the registration or its connection ends.
-func (ue *AmfUe) SetRegistrationAcceptResendWithRetryCount(resend func(int32)) {
+func (ue *AmfUe) SetRegistrationAcceptResendWithRetryCount(resend func(int32), scopes ...TimerScope) {
 	ue.timerMu.Lock()
 	defer ue.timerMu.Unlock()
+	if resend != nil && !ue.timerScopeAdmittedLocked(firstTimerScope(scopes)) {
+		return
+	}
 	ue.registrationAcceptResend = resend
+	ue.registrationAcceptOwner = nil
+	if resend != nil {
+		ue.registrationAcceptOwner = &registrationAcceptOwnership{Scope: firstTimerScope(scopes)}
+	}
 }
 
 // RegistrationAcceptSent reports whether a Registration Accept is waiting for
@@ -180,14 +182,28 @@ func (ue *AmfUe) RegistrationAcceptSent() bool {
 // resends it at once and restarts, without counting an expiry (see
 // Timer.Retransmit); in a configuration without T3550 the accept is sent again.
 func (ue *AmfUe) ResendRegistrationAccept() bool {
+	return ue.resendRegistrationAccept(false)
+}
+
+// ResendRegistrationAcceptLocked is for NAS callers already holding G. Phase4D
+// must switch the overlapping-registration caller before enabling the fence.
+func (ue *AmfUe) ResendRegistrationAcceptLocked() bool {
+	return ue.resendRegistrationAccept(true)
+}
+
+func (ue *AmfUe) resendRegistrationAccept(locked bool) bool {
 	ue.timerMu.Lock()
-	timer, resend := ue.T3550, ue.registrationAcceptResend
+	timer, resend, owner := ue.T3550, ue.registrationAcceptResend, ue.registrationAcceptOwner
 	if timer != nil {
 		timer.Retransmit()
 	}
 	ue.timerMu.Unlock()
 	if timer == nil && resend != nil {
-		resend(0)
+		if locked {
+			ue.runRegistrationAcceptResendLocked(owner, resend)
+		} else {
+			ue.runRegistrationAcceptResend(owner, resend)
+		}
 	}
 	return timer != nil || resend != nil
 }
