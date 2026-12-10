@@ -139,12 +139,6 @@ func linkHandoverTarget(amfUe *context.AmfUe, sourceRanUe, targetRanUe *context.
 
 func ClearHoldingRanUe(ranUe *context.RanUe) {
 	if ranUe != nil {
-		amfUe := ranUe.GetAmfUe()
-		if amfUe != nil && amfUe.State[ranUe.Ran.AnType] != nil {
-			if amfUe.State[ranUe.Ran.AnType].Is(context.Registered) && amfUe.CmConnect(ranUe.Ran.AnType) {
-				business_metrics.DecrUeConnectivityGauge(ranUe.Ran.AnType)
-			}
-		}
 		ranUe.DetachAmfUe()
 		ranUe.Log.Infof("Clear Holding RanUE")
 		causeGroup := ngap_message.CauseChoiceRadioNetwork

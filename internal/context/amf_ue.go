@@ -464,6 +464,11 @@ func (ue *AmfUe) Remove() {
 	}
 	// Stop these timers after the RanUe removal: detaching a RanUe starts the mobile reachable timer
 	ue.RanUeMu.Lock()
+	// ranUe.Remove() leaves a RanUe that no longer points to ue, such as a held connection released by
+	// ClearHoldingRanUe: detach it too, so that a later DetachRanUe cannot start the timer again.
+	for anType := range ue.RanUe {
+		ue.detachRanUe(anType, nil)
+	}
 	ue.stopMobileReachableTimers()
 	ue.RanUeMu.Unlock()
 
