@@ -3,6 +3,7 @@ package ngap
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -92,6 +93,76 @@ func TestHeldConnectionNotKeptWithoutRegistration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A UE that sends another REGISTRATION REQUEST instead of the SECURITY MODE COMPLETE has its held connection
+// released on that message, so the stored UE context no longer has it when the registration later continues there.
+// The procedures of the stored UE context must be aborted all the same: its T3555 no longer runs.
+func TestStoredContextProceduresAbortedAfterHeldConnectionDetach(t *testing.T) {
+	previousConfig := factory.AmfConfig
+	factory.AmfConfig = &factory.Config{Configuration: &factory.Configuration{}}
+	t.Cleanup(func() { factory.AmfConfig = previousConfig })
+	_, err := consumer.NewConsumer(nil)
+	require.NoError(t, err)
+	peers := newCorePeers(t, victimSupi)
+	NewAmfContext(amf_context.GetSelf())
+	amf_context.GetSelf().NrfUri = peers.URL
+	stored := bindingVictim(t, true)
+	t.Cleanup(stored.Remove)
+	old := newAir(t, models.AccessType_3_GPP_ACCESS)
+	oldRanUe, err := old.ran.NewRanUe(1)
+	require.NoError(t, err)
+	gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(stored, oldRanUe)
+	// A generic UE configuration update procedure runs over the old connection.
+	stored.T3555 = amf_context.NewTimer(time.Hour, 1, func(int32) {}, func() {})
+	t.Cleanup(stored.StopT3555)
+
+	a := newAir(t, models.AccessType_3_GPP_ACCESS)
+	request := bindingRegistrationRequest(ie.RegType_InitialReg, bindingGuti)
+	a.initialUEMessage(bindingNas(t, request, "protected"), bindingFiveGSTmsi, false)
+	require.Same(t, stored, a.ranUe.GetHoldingAmfUe(), "old connection not held")
+	newUe := a.ranUe.GetAmfUe()
+	t.Cleanup(newUe.Remove)
+	require.NotNil(t, a.authenticate(akaResStar))
+	other := bindingRegistrationRequest(ie.RegType_InitialReg, bindingGuti).(*nas_message.RegReq)
+	other.Capability5GMM = &ie.Capability5GMM{Length: 1}
+	a.ueSec.UplinkCount.Set(0, 0)
+	a.uplink(a.protected(other, nas_message.SecHdrTypeIntegrityProtectedAndCiphered))
+	require.True(t, stored.CmIdle(models.AccessType_3_GPP_ACCESS), "held connection not detached")
+
+	require.NotNil(t, a.authenticate(akaResStar))
+	a.ueSec.UplinkCount.Set(0, 0)
+	a.uplink(a.protected(&nas_message.SecModeComplete{
+		NASMsgCntr: &ie.NASMsgCntr{Contents: plainNas(t, other)},
+	}, nas_message.SecHdrTypeIntegrityProtectedAndCipheredWithNew5gNasSecCtx))
+	require.Same(t, a.ranUe, stored.GetRanUe(models.AccessType_3_GPP_ACCESS), "registration not continued")
+	require.Nil(t, stored.T3555, "T3555 of the stored UE context still running")
+}
+
+// The stored UE context can be removed (T3560 or T3570 expiry) while HandleNAS handles the message that released
+// its held connection. The deferred DetachRanUe then comes after the removal, and must not start a mobile reachable
+// timer, which would de-register the removed UE context a second time.
+func TestHeldConnectionDetachAfterRemoval(t *testing.T) {
+	previousConfig := factory.AmfConfig
+	factory.AmfConfig = &factory.Config{Configuration: &factory.Configuration{}}
+	t.Cleanup(func() { factory.AmfConfig = previousConfig })
+	NewAmfContext(amf_context.GetSelf())
+	stored := bindingVictim(t, true)
+	stored.T3512Value = amf_context.DefaultT3512
+	old := newAir(t, models.AccessType_3_GPP_ACCESS)
+	oldRanUe, err := old.ran.NewRanUe(1)
+	require.NoError(t, err)
+	gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(stored, oldRanUe)
+
+	gmm_common.ClearHoldingRanUe(oldRanUe)
+	stored.Remove()
+	stored.DetachRanUe(models.AccessType_3_GPP_ACCESS, oldRanUe)
+
+	require.True(t, stored.CmIdle(models.AccessType_3_GPP_ACCESS), "removed UE context keeps the released connection")
+	stored.RanUeMu.RLock()
+	mobileReachable := stored.MobileReachableTimer != nil
+	stored.RanUeMu.RUnlock()
+	require.False(t, mobileReachable, "mobile reachable timer started on a removed UE context")
 }
 
 // ueConnectivityGauge enables the UE connectivity metrics and returns a reader of the gauge over anType.

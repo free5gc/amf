@@ -894,8 +894,9 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	storedUe.Tai = ue.Tai
 	storedUe.RatType = ue.RatType
 	storedUe.SetOnGoing(anType, &context.OnGoing{Procedure: context.OnGoingProcedureRegistration})
-	storedUe.StopT3513()
-	storedUe.StopT3565()
+	// The new connection aborts the procedures of the stored UE context. linkNewRanUe stops these timers only
+	// when it replaces a RAN UE, and HandleNAS may already have detached the held one.
+	gmm_common.StopAll5GSMMTimers(storedUe)
 	// The new 5G-GUTI (TS 33.501 6.12.3) is allocated when the REGISTRATION ACCEPT is sent, and the
 	// UE's 5G-GUTI stays valid until the UE acknowledges it (TS 24.501 5.5.1.2.8 a), 5.5.1.3.8 a)).
 
