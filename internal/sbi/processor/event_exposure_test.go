@@ -115,3 +115,65 @@ func TestCreateAMFEventSubscriptionProcedureUnknownSupi(t *testing.T) {
 	require.NotNil(t, problemDetails)
 	require.Equal(t, "UE_NOT_SERVED_BY_AMF", problemDetails.Cause)
 }
+
+func TestCreateAMFEventSubscriptionProcedureGroupIdImmediateReport(t *testing.T) {
+	previousLevel := logger.Log.GetLevel()
+	logger.Log.SetLevel(logrus.ErrorLevel)
+	t.Cleanup(func() { logger.Log.SetLevel(previousLevel) })
+
+	amfSelf := context.GetSelf()
+	amfSelf.ServedGuamiList = []models.Guami{{
+		PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"},
+		AmfId:  "cafe00",
+	}}
+	p := &Processor{}
+
+	const supiInGroup = "imsi-208930000000001"
+	const supiOutOfGroup = "imsi-208930000000002"
+	ueInGroup := amfSelf.NewAmfUe(supiInGroup)
+	ueInGroup.GroupID = "G1"
+	ueOutOfGroup := amfSelf.NewAmfUe(supiOutOfGroup)
+	ueOutOfGroup.GroupID = "G2"
+
+	var rsp *models.Amf_EvtExpos_AmfCreatedEventSubscription
+	t.Cleanup(func() {
+		if rsp != nil {
+			p.DeleteAMFEventSubscriptionProcedure(rsp.SubscriptionId)
+		}
+		amfSelf.UePool.Delete(supiInGroup)
+		amfSelf.UePool.Delete(supiOutOfGroup)
+	})
+
+	req := models.Amf_EvtExpos_AmfCreateEventSubscription{
+		Subscription: &models.Amf_EvtExpos_AmfEventSubscription{
+			GroupId: "G1",
+			EventList: []models.Amf_EvtExpos_AmfEvent{
+				{
+					Type:          models.Amf_EvtExpos_AmfEventType_LOCATION_REPORT,
+					ImmediateFlag: true,
+				},
+			},
+			Options: &models.Amf_EvtExpos_AmfEventMode{
+				Trigger:    models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS,
+				MaxReports: 5,
+			},
+		},
+	}
+
+	var problemDetails *models.ProblemDetails
+	require.NotPanics(t, func() {
+		rsp, problemDetails = p.CreateAMFEventSubscriptionProcedure(req)
+	}, "CreateAMFEventSubscriptionProcedure must not panic when a GroupId immediate "+
+		"event subscription exists alongside UEs outside that group")
+
+	require.Nil(t, problemDetails)
+	require.NotNil(t, rsp)
+	require.NotEmpty(t, rsp.ReportList, "the UE in group G1 must receive an immediate report")
+	require.Len(t, rsp.ReportList, 1, "only the UE in group G1 must be reported on")
+	require.Equal(t, supiInGroup, rsp.ReportList[0].Supi)
+
+	_, ok := ueInGroup.EventSubscriptionsInfo[rsp.SubscriptionId]
+	require.True(t, ok, "the UE in group G1 must have the subscription backfilled")
+	_, ok = ueOutOfGroup.EventSubscriptionsInfo[rsp.SubscriptionId]
+	require.False(t, ok, "the UE outside group G1 must not have the subscription backfilled")
+}
