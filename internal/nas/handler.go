@@ -23,7 +23,7 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 
 	amfSelf := amf_context.GetSelf()
 
-	// Track the AmfUe created during this call for cleanup on NAS decode failure.
+	// Track locally created and notification-provided candidates for cleanup on NAS failure.
 	var newlyCreatedUe *amf_context.AmfUe
 
 	if ranUe == nil {
@@ -42,6 +42,9 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 	// (removeRanUeByInvalidId, AttachRanUeToAmfUeAndReleaseOldIfAny) can detach
 	// it at any time, so every use below goes through this snapshot.
 	amfUe := ranUe.GetAmfUe()
+	if initialMessage && amfUe != nil && amfUe.ProvisionalRegistration.Load() {
+		newlyCreatedUe = amfUe
+	}
 	if amfUe == nil {
 		// Only the New created RanUE will have no AmfUe in it
 
@@ -60,11 +63,11 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 		}
 	}
 
-	msg, integrityProtected, err := nas_security.Decode(amfUe, ranUe.Ran.AnType, nasPdu, initialMessage)
-	if err != nil {
-		metricCause = nas_metrics.DECODE_NAS_MSG_ERR
-		amfUe.NASLog.Errorln(err)
-
+	nasHandled := false
+	defer func() {
+		if nasHandled {
+			return
+		}
 		if newlyCreatedUe != nil {
 			accessType := ranUe.Ran.AnType
 
@@ -81,7 +84,12 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 				ranUe.Log.Error("Failed to clean up newly created AmfUe: unexpected RanUe association")
 			}
 		}
+	}()
 
+	msg, integrityProtected, err := nas_security.Decode(amfUe, ranUe.Ran.AnType, nasPdu, initialMessage)
+	if err != nil {
+		metricCause = nas_metrics.DECODE_NAS_MSG_ERR
+		amfUe.NASLog.Errorln(err)
 		return
 	}
 
@@ -108,7 +116,9 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 	if errDispatch := Dispatch(amfUe, ranUe.Ran.AnType, procedureCode, msg); errDispatch != nil {
 		amfUe.NASLog.Errorf("Handle NAS Error: %v", errDispatch)
 		isNasMsgRcv = false
+		return
 	}
+	nasHandled = true
 }
 
 // ngKsiOfCurrentContext reports whether the ngKSI of a REGISTRATION REQUEST or SERVICE REQUEST is the one

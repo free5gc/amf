@@ -11,6 +11,11 @@ import (
 )
 
 func RemoveAmfUe(ue *context.AmfUe, notifyNF bool) {
+	if ue.ProvisionalRegistration.Load() {
+		// Imported session and policy references have not been taken over by this candidate.
+		ue.Remove()
+		return
+	}
 	if notifyNF {
 		// notify SMF to release all sessions
 		ue.SmContextList.Range(func(key, value interface{}) bool {
