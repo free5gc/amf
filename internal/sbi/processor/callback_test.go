@@ -1,6 +1,7 @@
 package processor
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -131,6 +132,11 @@ func TestHandleSmContextStatusNotifyRejectsInvalidPduSessionID(t *testing.T) {
 	p.HandleSmContextStatusNotify(c, releasedNotification())
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Header().Get("Content-Type"), "application/problem+json")
+	var problemDetails models.ProblemDetails
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problemDetails))
+	require.Len(t, problemDetails.InvalidParams, 1)
+	require.Equal(t, "{pduSessionId}", problemDetails.InvalidParams[0].Param)
 	_, ok := ue.SmContextFindByPDUSessionID(0)
 	require.True(t, ok, "SmContext 0 was deleted")
 }

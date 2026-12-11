@@ -38,10 +38,11 @@ func (p *Processor) HandleSmContextStatusNotify(c *gin.Context,
 			Status: http.StatusBadRequest,
 			Cause:  "INVALID_MSG_FORMAT",
 			InvalidParams: []models.InvalidParam{
-				{Param: "pduSessionId", Reason: "invalid value"},
+				{Param: "{pduSessionId}", Reason: "invalid value"},
 			},
 		}
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.Header("Content-Type", "application/problem+json")
 		c.JSON(int(problemDetails.Status), problemDetails)
 		return
 	}
