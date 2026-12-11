@@ -946,6 +946,10 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 // HandleInitialRegistration establishes a new one. Otherwise the new association overwrites
 // PolicyAssociationId and the old one stays at the PCF with nothing to delete it.
 //
+// The association is forgotten once the PCF deleted it or answers that it has no such association
+// (e.g. after a restart). After any other failure the PCF may still have it, so it is set aside in
+// ReplacedAmPolicyAssociations and deleted again with the next association, e.g. on de-registration.
+//
 // The AMF keeps one association per UE. While the UE stays registered over the other access the
 // association is left alone, as HandleDeregistrationRequest does: the PCF looks AM policies up by
 // access type for the PDU sessions of that access.
@@ -962,13 +966,16 @@ func terminateReplacedAMPolicyAssociation(ue *context.AmfUe, anType models.Acces
 	}
 	ue.GmmLog.Infof("Delete AM Policy Association[%s] of the replaced registration", ue.PolicyAssociationId)
 	problemDetails, err := consumer.GetConsumer().AMPolicyControlDelete(ue)
-	if problemDetails != nil {
-		ue.GmmLog.Warnf("AM Policy Control Delete Failed Problem[%+v]", problemDetails)
-	} else if err != nil {
-		ue.GmmLog.Warnf("AM Policy Control Delete Error[%v]", err)
+	switch {
+	case problemDetails == nil && err == nil:
+		// AMPolicyControlDelete removed it.
+	case consumer.AMPolicyAssociationNotFound(problemDetails):
+		ue.GmmLog.Infof("PCF has no AM Policy Association[%s]", ue.PolicyAssociationId)
+		ue.RemoveAmPolicyAssociation()
+	default:
+		ue.GmmLog.Warnf("AM Policy Control Delete failed, delete it later: Problem[%+v] Error[%v]", problemDetails, err)
+		ue.SetAsideAmPolicyAssociation()
 	}
-	// Also when the PCF no longer has it (e.g. after a restart): a new association is created next.
-	ue.RemoveAmPolicyAssociation()
 }
 
 // HandleInitialRegistration runs with RegistrationMu held, without holding the

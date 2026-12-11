@@ -1,6 +1,7 @@
 package ngap
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,7 @@ import (
 const (
 	createAMPolicyRequest   = "POST /npcf-am-policy-control/v1/policies"
 	deleteStoredPolicy      = "DELETE /npcf-am-policy-control/v1/policies/existing-policy"
+	deleteNewPolicy         = "DELETE /npcf-am-policy-control/v1/policies/polassoc-new"
 	storedPolicyAssociation = "existing-policy"
 )
 
@@ -34,10 +36,48 @@ func amPolicyRequests(peers *corePeers) []string {
 	return requests
 }
 
+// newAMPolicyPCF starts a PCF that answers the requests on AM policy associations with statuses in turn,
+// the last one also for any later request, and returns it with a function that lists the requests it got.
+func newAMPolicyPCF(t *testing.T, statuses ...int) (*httptest.Server, func() []string) {
+	t.Helper()
+	causes := map[int]string{
+		http.StatusNotFound:           "CONTEXT_NOT_FOUND", // what the free5GC PCF sends
+		http.StatusServiceUnavailable: "NF_CONGESTION",
+	}
+	var mu sync.Mutex
+	var requests []string
+	pcf := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		status := statuses[min(len(requests), len(statuses))-1]
+		mu.Unlock()
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(status)
+		if _, err := fmt.Fprintf(w, `{"status":%d,"cause":%q}`, status, causes[status]); err != nil {
+			t.Error(err)
+		}
+	}))
+	pcf.Config.Protocols = new(http.Protocols)
+	pcf.Config.Protocols.SetHTTP1(true)
+	pcf.Config.Protocols.SetUnencryptedHTTP2(true)
+	pcf.Start()
+	t.Cleanup(pcf.Close)
+	return pcf, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), requests...)
+	}
+}
+
 // TS 24.501 5.5.1.2.8 f): an initial registration that continues on the stored UE context replaces the
 // 5GMM context of its access. The AM policy association of the replaced registration is deleted
 // (TS 29.507 4.2.5) before a new one is established (TS 23.502 4.16.1.2), instead of being overwritten
 // and left at the PCF. While the UE stays registered over the other access, its association is kept.
+// When the PCF may still have the association after a failed DELETE, it is deleted again on de-registration.
 func TestInitialRegistrationReplacesAMPolicyAssociation(t *testing.T) {
 	previousConfig := factory.AmfConfig
 	factory.AmfConfig = &factory.Config{Configuration: &factory.Configuration{}}
@@ -98,32 +138,48 @@ func TestInitialRegistrationReplacesAMPolicyAssociation(t *testing.T) {
 	t.Run("an association the PCF no longer has is replaced", func(t *testing.T) {
 		peers, victim := setUp(t, true)
 		// The PCF that created the association lost it (e.g. it restarted): DELETE gets 404.
-		var mu sync.Mutex
-		var lost []string
-		lostPCF := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			lost = append(lost, r.Method+" "+r.URL.Path)
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusNotFound)
-			if _, writeErr := w.Write([]byte(`{"status":404,"cause":"CONTEXT_NOT_FOUND"}`)); writeErr != nil {
-				t.Error(writeErr)
-			}
-		}))
-		lostPCF.Config.Protocols = new(http.Protocols)
-		lostPCF.Config.Protocols.SetHTTP1(true)
-		lostPCF.Config.Protocols.SetUnencryptedHTTP2(true)
-		lostPCF.Start()
-		t.Cleanup(lostPCF.Close)
+		lostPCF, lost := newAMPolicyPCF(t, http.StatusNotFound)
 		victim.PcfUri = lostPCF.URL
 		register(t, models.AccessType_3_GPP_ACCESS, victim)
 
-		mu.Lock()
-		require.Equal(t, []string{deleteStoredPolicy}, lost)
-		mu.Unlock()
+		require.Equal(t, []string{deleteStoredPolicy}, lost())
 		require.Equal(t, []string{createAMPolicyRequest}, amPolicyRequests(peers))
 		require.Equal(t, "polassoc-new", victim.PolicyAssociationId)
 		require.Equal(t, peers.URL, victim.PcfUri)
+		require.Empty(t, victim.ReplacedAmPolicyAssociations)
+	})
+
+	t.Run("an association the PCF failed to delete is deleted on de-registration", func(t *testing.T) {
+		peers, victim := setUp(t, true)
+		// The PCF that holds the association is overloaded at first: the first DELETE gets 503.
+		busyPCF, busy := newAMPolicyPCF(t, http.StatusServiceUnavailable, http.StatusNoContent)
+		victim.PcfUri = busyPCF.URL
+		a := register(t, models.AccessType_3_GPP_ACCESS, victim)
+		_, nasMessages := a.sent()
+		require.Len(t, nasMessages, 1)
+		accept, ok := nasMessages[0].(*nas_message.RegAccept)
+		require.True(t, ok)
+
+		// The registration goes on with a new association, and the old one is kept to be deleted later.
+		require.Equal(t, []string{deleteStoredPolicy}, busy())
+		require.Equal(t, []string{createAMPolicyRequest}, amPolicyRequests(peers))
+		require.Equal(t, "polassoc-new", victim.PolicyAssociationId)
+		require.Equal(t, []amf_context.AmPolicyAssociationRef{{
+			PcfId: "PCF-1", PcfUri: busyPCF.URL, PolicyAssociationId: storedPolicyAssociation,
+		}}, victim.ReplacedAmPolicyAssociations)
+
+		a.uplink(a.protected(&nas_message.RegComplete{}, nas_message.SecHdrTypeIntegrityProtectedAndCiphered))
+		a.uplink(a.protected(&nas_message.DeregReqUEOrig{
+			DeregType:   &ie.DeregType{Switchoff: true, AccessType: ie.AccessType_3gpp},
+			Ngksi:       &ie.NASKeySetId{Tsc: ie.SecCtxTypeNative, Ksi: 0},
+			MobileId5GS: accept.GUTI5G,
+		}, nas_message.SecHdrTypeIntegrityProtectedAndCiphered))
+		require.True(t, victim.State[models.AccessType_3_GPP_ACCESS].Is(amf_context.Deregistered))
+
+		// Both associations are deleted on de-registration.
+		require.Equal(t, []string{deleteStoredPolicy, deleteStoredPolicy}, busy())
+		require.Equal(t, []string{createAMPolicyRequest, deleteNewPolicy}, amPolicyRequests(peers))
+		require.Empty(t, victim.ReplacedAmPolicyAssociations)
 	})
 
 	t.Run("an initial registration over non-3GPP access keeps the association while 3GPP access is registered",
