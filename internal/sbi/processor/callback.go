@@ -31,11 +31,20 @@ func (p *Processor) HandleSmContextStatusNotify(c *gin.Context,
 
 	supi := c.Param("supi")
 	pduSessionIDString := c.Param("pduSessionId")
-	var pduSessionID int
-	if pduSessionIDTmp, err := strconv.Atoi(pduSessionIDString); err != nil {
-		logger.ProducerLog.Warnf("PDU Session ID atoi failed: %+v", err)
-	} else {
-		pduSessionID = pduSessionIDTmp
+	pduSessionID, err := strconv.Atoi(pduSessionIDString)
+	if err != nil {
+		logger.ProducerLog.Warnf("Invalid PDU Session ID[%s]", pduSessionIDString)
+		problemDetails := &models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "INVALID_MSG_FORMAT",
+			InvalidParams: []models.InvalidParam{
+				{Param: "{pduSessionId}", Reason: "invalid value"},
+			},
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(int(problemDetails.Status), problemDetails)
+		return
 	}
 
 	problemDetails := p.SmContextStatusNotifyProcedure(supi, int32(pduSessionID), smContextStatusNotification)
