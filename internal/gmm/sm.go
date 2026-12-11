@@ -34,6 +34,7 @@ func DeRegistered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		case *nas_message.RegReq:
 			if err := HandleRegistrationRequest(amfUe, accessType, procedureCode, msg); err != nil {
 				logger.GmmLog.Errorln(err)
+				removeFailedRegistrationCandidate(amfUe, accessType)
 			} else {
 				if errSendEvent := GmmFSM.SendEvent(state, StartAuthEvent, fsm.ArgsType{
 					ArgAmfUe:         amfUe,
@@ -59,6 +60,18 @@ func DeRegistered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 	default:
 		logger.GmmLog.Errorf("Unknown event [%+v]", event)
 	}
+}
+
+// Finish the failed candidate's N2 connection before releasing its local resources.
+func removeFailedRegistrationCandidate(ue *context.AmfUe, accessType models.AccessType) {
+	if !ue.ProvisionalRegistration.Load() {
+		return
+	}
+	if ranUe := ue.GetRanUe(accessType); ranUe != nil && !ranUe.ReleasePending {
+		ngap_message.SendUEContextReleaseCommand(ranUe, context.UeContextN2NormalRelease,
+			ngap_message.CauseChoiceNas, ngapType.CauseNasPresentNormalRelease)
+	}
+	gmm_common.RemoveAmfUe(ue, false)
 }
 
 func Registered(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
@@ -254,6 +267,7 @@ func Authentication(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		if err := HandleAuthenticationError(amfUe, accessType); err != nil {
 			logger.GmmLog.Errorln(err)
 		}
+		removeFailedRegistrationCandidate(amfUe, accessType)
 	case AuthFailEvent:
 		logger.GmmLog.Debugln(event)
 		logger.GmmLog.Warnln("Reject authentication")
@@ -367,6 +381,8 @@ func SecurityMode(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		logger.GmmLog.Debugln(event)
 	case SecurityModeFailEvent:
 		logger.GmmLog.Debugln(event)
+		amfUe := args[ArgAmfUe].(*context.AmfUe)
+		removeFailedRegistrationCandidate(amfUe, accessType)
 	case StartAuthEvent:
 		logger.GmmLog.Debugln(event)
 	case InitDeregistrationEvent:
@@ -394,9 +410,11 @@ func ContextSetup(state *fsm.State, event fsm.EventType, args fsm.ArgsType) {
 		switch message := gmmMessage.(type) {
 		case *nas_message.RegReq:
 			amfUe.RegistrationRequest = message
-			if amfUe.AuthenticatingFor != nil && continueOnStoredContext(amfUe, accessType) {
+			if (amfUe.ProvisionalRegistration.Load() || amfUe.AuthenticatingFor != nil) &&
+				continueOnStoredContext(amfUe, accessType) {
 				return
 			}
+			amfUe.ProvisionalRegistration.Store(false)
 			switch amfUe.RegistrationType5GS {
 			case ie.RegType_InitialReg:
 				runInitialRegistration(state, amfUe, accessType, args[argRegistrationLocked] == amfUe)

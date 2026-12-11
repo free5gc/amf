@@ -307,6 +307,14 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 	amfSelf := context.GetSelf()
 
 	// TS 29.518 6.1.6.2.20
+	if n1MessageNotify.JsonData == nil || n1MessageNotify.BinaryDataN1Message == nil ||
+		len(n1MessageNotify.BinaryDataN1Message.Content) == 0 {
+		return &models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_IE_MISSING",
+			Detail: "Missing N1 notification data or NAS message",
+		}
+	}
 	registrationCtxtContainer := n1MessageNotify.JsonData.RegistrationCtxtContainer
 	if registrationCtxtContainer == nil || registrationCtxtContainer.UeContext == nil ||
 		registrationCtxtContainer.RanNodeId == nil || registrationCtxtContainer.UserLocation == nil ||
@@ -371,22 +379,39 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 			}
 		}()
 
-		var amfUe *context.AmfUe
+		// Establish a provisional AMF UE context without publishing it to UePool directly.
+		// Preserve the existing UE context until the required security procedures are completed.
 		ueContext := registrationCtxtContainer.UeContext
-		if ueContext.Supi != "" {
-			amfUe = amfSelf.NewAmfUe(ueContext.Supi)
-		} else {
-			amfUe = amfSelf.NewAmfUe("")
-		}
+		amfUe := amfSelf.NewAmfUe("")
+		amfUe.ProvisionalRegistration.Store(true)
 
 		amfUe.Lock.Lock()
 		defer amfUe.Lock.Unlock()
+		attached := false
+		defer func() {
+			if !attached {
+				amfUe.Remove()
+			}
+		}()
 
 		amfUe.CopyDataFromUeContextModel(ueContext)
 
+		// Retain a reference to the existing UE context for reconciliation
+		// after the required security procedures are completed.
+		if storedUe, found := amfSelf.AmfUeFindBySupi(amfUe.Supi); found {
+			amfUe.AuthenticatingFor = storedUe
+
+			// A periodic registration may omit the UE security capability.
+			if amfUe.UESecurityCapability.Length == 0 {
+				amfUe.UESecurityCapability = storedUe.UESecurityCapability
+			}
+		}
+
+		// Recheck that the original RAN UE context still exists
+		// and has not been attached to another AMF UE context.
 		currentRanUe := ran.RanUeFindByRanUeNgapID(int64(anN2ApId))
-		if currentRanUe == nil {
-			logger.CallbackLog.Warnf("RanUe not found for AnN2ApId: %d", anN2ApId)
+		if currentRanUe != ranUe || currentRanUe.GetAmfUe() != nil {
+			logger.CallbackLog.Warnf("RanUe changed or already attached for AnN2ApId: %d", anN2ApId)
 			return
 		}
 
@@ -405,6 +430,7 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 		}
 
 		gmm_common.AttachRanUeToAmfUeAndReleaseOldIfAny(amfUe, currentRanUe)
+		attached = true
 
 		amf_nas.HandleNAS(
 			currentRanUe,

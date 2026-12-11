@@ -2887,6 +2887,19 @@ func HandleDeregistrationRequest(ue *context.AmfUe, anType models.AccessType,
 	// TS 24.501 5.4.4.6 c): abort an ongoing generic UE configuration update procedure
 	ue.StopT3555()
 
+	if ue.ProvisionalRegistration.Load() {
+		// Canceling a candidate does not release the imported resources it has not taken over.
+		if !deregistrationRequest.DeregType.Switchoff {
+			gmm_message.SendDeregistrationAccept(ue.GetRanUe(anType))
+		}
+		err := GmmFSM.SendEvent(ue.State[anType], DeregistrationAcceptEvent, fsm.ArgsType{
+			ArgAmfUe:      ue,
+			ArgAccessType: anType,
+		}, logger.GmmLog)
+		removeFailedRegistrationCandidate(ue, anType)
+		return err
+	}
+
 	targetDeregistrationAccessType := deregistrationRequest.DeregType.AccessType
 	// TS 24.501 5.6.2.2.1: a DEREGISTRATION REQUEST that answers a paging stops T3513 only once it passed the integrity
 	// check. The de-registration also ends the UE's other 5GMM procedures, so all their timers stop.

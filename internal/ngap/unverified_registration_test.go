@@ -47,6 +47,7 @@ type corePeers struct {
 	supi                     string
 	mu                       sync.Mutex
 	requests                 []string
+	beforeAuthentication     func()
 	beforePolicyCreate       func()
 	beforeUECMDeregistration func()
 }
@@ -80,6 +81,9 @@ func newCorePeers(t *testing.T, supi string) *corePeers {
 			body = `{"validityPeriod":100,"nfInstances":[{"nfInstanceId":"` + nfType + `-1","nfType":"` + nfType +
 				`","nfStatus":"REGISTERED","nfServices":[` + strings.Join(nfServices, ",") + `]}]}`
 		case r.Method == http.MethodPost && r.URL.Path == "/nausf-auth/v1/ue-authentications":
+			if peers.beforeAuthentication != nil {
+				peers.beforeAuthentication()
+			}
 			status = http.StatusCreated
 			w.Header().Set("Location", peers.URL+"/nausf-auth/v1/ue-authentications/ctx-1")
 			body = `{"authType":"5G_AKA","5gAuthData":{"rand":"` + hex.EncodeToString(akaRand) +
