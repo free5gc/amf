@@ -423,8 +423,25 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 			}
 			subscription.EventList = eventlist
 		}
-	}
 
+		for _, supi := range contextSubscription.UeSupiList {
+			ue, ueFound := amfSelf.AmfUeFindBySupi(supi)
+			if !ueFound {
+				continue
+			}
+
+			ue.Lock.Lock()
+
+			info := ue.EventSubscriptionsInfo[subscriptionID]
+			if info != nil && info.EventSubscription != nil {
+				updated := *info.EventSubscription
+				updated.EventList = subscription.EventList
+				info.EventSubscription = &updated
+			}
+
+			ue.Lock.Unlock()
+		}
+	}
 	updatedEventSubscription := &models.Amf_EvtExpos_AmfUpdatedEventSubscription{
 		Subscription: &contextSubscription.EventSubscription,
 	}
