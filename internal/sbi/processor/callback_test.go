@@ -1,9 +1,12 @@
 package processor
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/amf/internal/context"
@@ -109,4 +112,25 @@ func TestSmContextStatusNotifyReleaseCreatesNothing(t *testing.T) {
 	}
 	_, ok := ue.SmContextFindByPDUSessionID(5)
 	require.False(t, ok)
+}
+
+func TestHandleSmContextStatusNotifyRejectsInvalidPduSessionID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ue, _ := newSmContextStatusTestUe(t, false)
+	smContext := context.NewSmContext(0)
+	smContext.SetAccessType(models.AccessType_3_GPP_ACCESS)
+	ue.StoreSmContext(0, smContext)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "supi", Value: testSmContextStatusSupi},
+		{Key: "pduSessionId", Value: "abc"},
+	}
+	p := &Processor{}
+	p.HandleSmContextStatusNotify(c, releasedNotification())
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	_, ok := ue.SmContextFindByPDUSessionID(0)
+	require.True(t, ok, "SmContext 0 was deleted")
 }
