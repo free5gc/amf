@@ -129,6 +129,9 @@ func newHoTestEnv(t *testing.T, prepareTarget bool) *hoTestEnv {
 	e.tgtRan, e.tgtConn = newHoTestRan("000002")
 
 	e.amfUe = amfSelf.NewAmfUe("imsi-208930000000001")
+	e.amfUe.AllowedNssai[hoTestAnType] = []models.Nssf_NSSel_AllowedSnssai{
+		{AllowedSnssai: &models.Snssai{Sst: 1, Sd: "010203"}},
+	}
 	e.amfUe.SecurityContextAvailable = true
 	e.amfUe.NgKsi.Ksi = 1
 	e.amfUe.Kamf = strings.Repeat("11", 32)
