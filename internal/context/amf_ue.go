@@ -135,6 +135,8 @@ type AmfUe struct {
 	AmPolicyUri                  string
 	AmPolicyAssociation          *models.Pcf_AMPolCtrl_PolicyAssociation
 	RequestTriggerLocationChange bool // true if AmPolicyAssociation.Trigger contains RequestTrigger_LOC_CH
+	UePolicyAssociationId        string
+	UePolicy                     []byte // TS 24.526/24.501 Annex D encoded UE Policy container, pending DL delivery
 	/* UeContextForHandover */
 	HandoverNotifyUri string
 	/* N1N2Message */
