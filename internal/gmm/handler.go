@@ -1059,6 +1059,16 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 		ue.GmmLog.Errorf("AM Policy Control Create Error[%+v]", err)
 	}
 
+	uePolicyProblemDetails, uePolicyErr := consumer.GetConsumer().UEPolicyControlCreate(ue, anType)
+	if uePolicyProblemDetails != nil {
+		ue.GmmLog.Errorf("UE Policy Control Create Failed Problem[%+v]", uePolicyProblemDetails)
+	} else if uePolicyErr != nil {
+		ue.GmmLog.Errorf("UE Policy Control Create Error[%+v]", uePolicyErr)
+	} else if len(ue.UePolicy) > 0 {
+		gmm_message.SendDLNASTransport(ue.GetRanUe(anType), ie.PayloadCntrType_UEPolicy,
+			ue.UePolicy, 0, 0, nil, 0)
+	}
+
 	// Service Area Restriction are applicable only to 3GPP access
 	if anType == models.AccessType_3_GPP_ACCESS {
 		if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.ServAreaRes != nil {
@@ -2924,6 +2934,17 @@ func HandleDeregistrationRequest(ue *context.AmfUe, anType models.AccessType,
 				ue.GmmLog.Errorf("AM Policy Control Delete Failed Problem[%+v]", problemDetails)
 			} else if err != nil {
 				ue.GmmLog.Errorf("AM Policy Control Delete Error[%v]", err.Error())
+			}
+
+			// UE Policy Association is per-UE, not per-access-type (TS 29.525), so it shares
+			// AM Policy's "both accesses deregistered" termination guard above.
+			if ue.UePolicyAssociationId != "" {
+				uePolicyProblemDetails, uePolicyErr := consumer.GetConsumer().UEPolicyControlDelete(ue)
+				if uePolicyProblemDetails != nil {
+					ue.GmmLog.Errorf("UE Policy Control Delete Failed Problem[%+v]", uePolicyProblemDetails)
+				} else if uePolicyErr != nil {
+					ue.GmmLog.Errorf("UE Policy Control Delete Error[%v]", uePolicyErr.Error())
+				}
 			}
 		}
 	}

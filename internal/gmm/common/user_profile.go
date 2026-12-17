@@ -34,6 +34,16 @@ func RemoveAmfUe(ue *context.AmfUe, notifyNF bool) {
 				ue.GmmLog.Errorf("AM Policy Control Delete Error[%v]", err.Error())
 			}
 		}
+
+		// notify PCF to terminate UePolicy association
+		if ue.UePolicyAssociationId != "" {
+			uePolicyProblemDetails, uePolicyErr := consumer.GetConsumer().UEPolicyControlDelete(ue)
+			if uePolicyProblemDetails != nil {
+				ue.GmmLog.Errorf("UE Policy Control Delete Failed Problem[%+v]", uePolicyProblemDetails)
+			} else if uePolicyErr != nil {
+				ue.GmmLog.Errorf("UE Policy Control Delete Error[%v]", uePolicyErr.Error())
+			}
+		}
 	}
 
 	PurgeAmfUeSubscriberData(ue)
