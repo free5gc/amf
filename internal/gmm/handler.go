@@ -2935,6 +2935,17 @@ func HandleDeregistrationRequest(ue *context.AmfUe, anType models.AccessType,
 			} else if err != nil {
 				ue.GmmLog.Errorf("AM Policy Control Delete Error[%v]", err.Error())
 			}
+
+			// UE Policy Association is per-UE, not per-access-type (TS 29.525), so it shares
+			// AM Policy's "both accesses deregistered" termination guard above.
+			if ue.UePolicyAssociationId != "" {
+				uePolicyProblemDetails, uePolicyErr := consumer.GetConsumer().UEPolicyControlDelete(ue)
+				if uePolicyProblemDetails != nil {
+					ue.GmmLog.Errorf("UE Policy Control Delete Failed Problem[%+v]", uePolicyProblemDetails)
+				} else if uePolicyErr != nil {
+					ue.GmmLog.Errorf("UE Policy Control Delete Error[%v]", uePolicyErr.Error())
+				}
+			}
 		}
 	}
 

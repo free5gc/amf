@@ -955,6 +955,11 @@ func (ue *AmfUe) RemoveAmPolicyAssociation() {
 	ue.PolicyAssociationId = ""
 }
 
+func (ue *AmfUe) RemoveUePolicyAssociation() {
+	ue.UePolicyAssociationId = ""
+	ue.UePolicy = nil
+}
+
 func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext) {
 	if ueContext.Supi != "" {
 		ue.Supi = ueContext.Supi

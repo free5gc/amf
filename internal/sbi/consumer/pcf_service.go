@@ -331,3 +331,44 @@ func (s *npcfService) UEPolicyControlCreate(
 	}
 	return nil, nil
 }
+
+// UEPolicyControlDelete terminates ue's Npcf_UEPolicyControl UE Policy Association, mirroring
+// AMPolicyControlDelete above.
+func (s *npcfService) UEPolicyControlDelete(ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	client := s.getUEPolicyClient(ue.PcfUri)
+	if client == nil {
+		return nil, openapi.ReportError("pcf not found")
+	}
+
+	ctx, _, ctxErr := amf_context.GetSelf().GetTokenCtxForNFInstance(
+		models.Nrf_NFMgmt_ServiceName_NPCF_UE_POLICY_CONTROL, models.Nrf_NFMgmt_NFType_PCF, ue.PcfId)
+	if ctxErr != nil {
+		return nil, ctxErr
+	}
+
+	var deleteReq Npcf_UEPolicy.DeleteIndividualUEPolicyAssociationRequest
+	deleteReq.SetPolAssoId(ue.UePolicyAssociationId)
+
+	_, err = client.IndividualUEPolicyAssociationDocumentApi.DeleteIndividualUEPolicyAssociation(ctx, &deleteReq)
+	if err == nil {
+		ue.RemoveUePolicyAssociation()
+	} else {
+		switch apiErr := err.(type) {
+		// API error
+		case openapi.GenericOpenAPIError:
+			switch errorModel := apiErr.Model().(type) {
+			case Npcf_UEPolicy.DeleteIndividualUEPolicyAssociationError:
+				return errorModel.ProblemDetails, nil
+			case error:
+				return openapi.ProblemDetailsSystemFailure(errorModel.Error()), nil
+			default:
+				err = openapi.ReportError("openapi error")
+			}
+		case error:
+			return openapi.ProblemDetailsSystemFailure(apiErr.Error()), nil
+		default:
+			err = openapi.ReportError("server no response")
+		}
+	}
+	return nil, err
+}
