@@ -1243,17 +1243,20 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 			reactivationResult, errPduSessionId, errCause)
 	}
 
-	if ue.LocationChanged && ue.RequestTriggerLocationChange {
-		updateReq := models.Pcf_AMPolCtrl_PolicyAssociationUpdateRequest{}
-		updateReq.Triggers = append(updateReq.Triggers, models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH)
-		updateReq.UserLoc = &ue.Location
-		problemDetails, err := consumer.GetConsumer().AMPolicyControlUpdate(ue, updateReq)
-		if problemDetails != nil {
-			ue.GmmLog.Errorf("AM Policy Control Update Failed Problem[%+v]", problemDetails)
-		} else if err != nil {
-			ue.GmmLog.Errorf("AM Policy Control Update Error[%v]", err)
+	if ue.RequestTriggerLocationChange {
+		if location, seq := ue.PendingLocationChange(); location != nil {
+			updateReq := models.Pcf_AMPolCtrl_PolicyAssociationUpdateRequest{}
+			updateReq.Triggers = append(updateReq.Triggers, models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH)
+			updateReq.UserLoc = location
+			problemDetails, err := consumer.GetConsumer().AMPolicyControlUpdate(ue, updateReq)
+			if problemDetails != nil {
+				ue.GmmLog.Errorf("AM Policy Control Update Failed Problem[%+v]", problemDetails)
+			} else if err != nil {
+				ue.GmmLog.Errorf("AM Policy Control Update Error[%v]", err)
+			} else {
+				ue.AcknowledgeLocationChange(seq)
+			}
 		}
-		ue.LocationChanged = false
 	}
 
 	// TODO (step 18 optional):
