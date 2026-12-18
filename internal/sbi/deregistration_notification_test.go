@@ -51,6 +51,8 @@ func TestDeregistrationNotificationAccessScope(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ue := self.NewAmfUe(supi)
 			t.Cleanup(func() { ue.Remove() })
+			ue.UeCmRegistered[threeGPP] = true
+			ue.UeCmRegistered[nonThreeGPP] = true
 			ue.State[threeGPP].Set(amf_context.Registered)
 			ue.State[nonThreeGPP].Set(amf_context.Registered)
 			if tc.other != "" {
@@ -73,16 +75,35 @@ func TestDeregistrationNotificationAccessScope(t *testing.T) {
 			if !tc.wantRemove {
 				ue.SdmSubscriptionId = "subscription"
 				ue.PolicyAssociationId = "policy"
+				ue.ContextValid = true
 			}
 
-			pd, err := (&Server{}).DeregistrationNotificationProcedure(ue, models.Udm_UECM_DeregistrationData{
+			// The server has no consumer, so any unexpected UDM request fails the test.
+			s := &Server{}
+			notification := models.Udm_UECM_DeregistrationData{
 				AccessType: tc.target, DeregReason: models.Udm_UECM_DeregistrationReason_SUBSCRIPTION_WITHDRAWN,
-			})
+			}
+			pd, err := s.DeregistrationNotificationProcedure(ue, notification)
 			require.Nil(t, pd)
 			if tc.wantError {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
+			}
+			if !tc.wantError && !tc.wantRemove {
+				require.True(t, ue.CmIdle(tc.other))
+				require.False(t, ue.UeCmRegistered[tc.target])
+				require.True(t, ue.UeCmRegistered[tc.other])
+
+				// Repeating the notification must preserve the other access registration.
+				pd, err = s.DeregistrationNotificationProcedure(ue, notification)
+				require.NoError(t, err)
+				require.Nil(t, pd)
+				require.False(t, ue.UeCmRegistered[tc.target])
+				require.True(t, ue.UeCmRegistered[tc.other])
+			} else {
+				require.True(t, ue.UeCmRegistered[threeGPP])
+				require.True(t, ue.UeCmRegistered[nonThreeGPP])
 			}
 			stored, found := self.AmfUeFindBySupi(supi)
 			if tc.wantRemove {
@@ -94,6 +115,7 @@ func TestDeregistrationNotificationAccessScope(t *testing.T) {
 				require.Same(t, ue, stored)
 				require.Equal(t, "subscription", ue.SdmSubscriptionId)
 				require.Equal(t, "policy", ue.PolicyAssociationId)
+				require.True(t, ue.ContextValid)
 				remaining, smFound := ue.SmContextFindByPDUSessionID(1)
 				require.True(t, smFound)
 				require.Same(t, sm, remaining)

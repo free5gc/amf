@@ -272,6 +272,8 @@ func (s *Server) DeregistrationNotificationProcedure(
 		})
 	}
 	if !ue.State[other].Is(amf_context.Deregistered) {
+		// UDM has notified this AMF that it no longer serves this access; update the local UECM record.
+		ue.UeCmRegistered[target] = false
 		// TODO: Clean up resources specific to the target access while preserving the other access.
 		return nil, nil
 	}
