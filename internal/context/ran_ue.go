@@ -367,11 +367,34 @@ func (ranUe *RanUe) syncAmfUeLocation() {
 	if amfUe == nil {
 		return
 	}
+	amfUe.locationChangeMu.Lock()
+	defer amfUe.locationChangeMu.Unlock()
 	if amfUe.Tai != ranUe.Tai {
+		amfUe.locationChangeSeq++
 		amfUe.LocationChanged = true
 	}
 	amfUe.Location = deepcopy.Copy(ranUe.Location).(models.UserLocation)
 	amfUe.Tai = deepcopy.Copy(ranUe.Tai).(models.Tai)
+}
+
+// PendingLocationChange snapshots the location without holding a lock across the PCF request.
+func (ue *AmfUe) PendingLocationChange() (*models.UserLocation, uint64) {
+	ue.locationChangeMu.Lock()
+	defer ue.locationChangeMu.Unlock()
+	if !ue.LocationChanged {
+		return nil, 0
+	}
+	location := deepcopy.Copy(ue.Location).(models.UserLocation)
+	return &location, ue.locationChangeSeq
+}
+
+// AcknowledgeLocationChange leaves any TAI change received during the request pending.
+func (ue *AmfUe) AcknowledgeLocationChange(seq uint64) {
+	ue.locationChangeMu.Lock()
+	defer ue.locationChangeMu.Unlock()
+	if ue.locationChangeSeq == seq {
+		ue.LocationChanged = false
+	}
 }
 
 func locationTimestamp() *time.Time {

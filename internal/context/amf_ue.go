@@ -102,6 +102,8 @@ type AmfUe struct {
 	Location                 models.UserLocation
 	Tai                      models.Tai
 	LocationChanged          bool
+	locationChangeMu         sync.Mutex // protects pending TAI changes and their snapshots
+	locationChangeSeq        uint64
 	LastVisitedRegisteredTai models.Tai
 	TimeZone                 string // "[+-]HH:MM[+][1-2]", Refer to TS 29.571 - 5.2.2 Simple Data Types
 	/* context about udm */
