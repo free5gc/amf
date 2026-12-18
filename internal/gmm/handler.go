@@ -1252,8 +1252,9 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 			ue.GmmLog.Errorf("AM Policy Control Update Failed Problem[%+v]", problemDetails)
 		} else if err != nil {
 			ue.GmmLog.Errorf("AM Policy Control Update Error[%v]", err)
+		} else {
+			ue.LocationChanged = false
 		}
-		ue.LocationChanged = false
 	}
 
 	// TODO (step 18 optional):
