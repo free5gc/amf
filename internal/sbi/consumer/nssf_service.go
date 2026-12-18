@@ -176,7 +176,7 @@ func (s *nssfService) NSSelectionGetForPduSession(ue *amf_context.AmfUe, snssai 
 // SelectNssfWithTimeout discovers an NSSF via NRF and stores it in ue.NssfUri,
 // retrying until nssfSelectionTimeout elapses.
 func (s *nssfService) SelectNssfWithTimeout(ue *amf_context.AmfUe, nrfUri string) error {
-	return retryWithTimeout(nssfSelectionTimeout, nssfSelectionRetryInterval, func() error {
+	return retryWithTimeout("NSSF", nssfSelectionTimeout, nssfSelectionRetryInterval, func() error {
 		searchReq := Nnrf_NFDiscovery.SearchNFInstancesRequest{}
 		err := s.consumer.SearchNssfNSSelectionInstance(ue, nrfUri, models.Nrf_NFMgmt_NFType_NSSF,
 			models.Nrf_NFMgmt_NFType_AMF, &searchReq)
@@ -189,7 +189,7 @@ func (s *nssfService) SelectNssfWithTimeout(ue *amf_context.AmfUe, nrfUri string
 
 // retryWithTimeout calls fn until it succeeds, sleeping interval between attempts.
 // It gives up once another sleep would pass timeout, returning the last error wrapped.
-func retryWithTimeout(timeout, interval time.Duration, fn func() error) error {
+func retryWithTimeout(nfName string, timeout, interval time.Duration, fn func() error) error {
 	deadline := time.Now().Add(timeout)
 	for {
 		err := fn()
@@ -197,7 +197,7 @@ func retryWithTimeout(timeout, interval time.Duration, fn func() error) error {
 			return nil
 		}
 		if time.Now().Add(interval).After(deadline) {
-			return fmt.Errorf("NSSF selection timeout after %v: %w", timeout, err)
+			return fmt.Errorf("%s selection timeout after %v: %w", nfName, timeout, err)
 		}
 		time.Sleep(interval)
 	}
