@@ -64,7 +64,7 @@ func TestRetryWithTimeout(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			calls := 0
 			start := time.Now()
-			err := retryWithTimeout(tt.timeout, tt.interval, func() error {
+			err := retryWithTimeout("NSSF", tt.timeout, tt.interval, func() error {
 				calls++
 				if tt.failures < 0 || calls <= tt.failures {
 					return errFail
