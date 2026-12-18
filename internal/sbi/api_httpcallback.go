@@ -271,12 +271,18 @@ func (s *Server) DeregistrationNotificationProcedure(
 			return true
 		})
 	}
+
+	// Preserve the UE context while the other access is not deregistered.
 	if !ue.State[other].Is(amf_context.Deregistered) {
+		if target == models.AccessType_3_GPP_ACCESS {
+			ue.Stop3GPPReachabilityTimers()
+		}
 		// UDM has notified this AMF that it no longer serves this access; update the local UECM record.
 		ue.UeCmRegistered[target] = false
 		// TODO: Clean up resources specific to the target access while preserving the other access.
 		return nil, nil
 	}
+
 	// TS 23.502 - 4.2.2.2.2 General Registration - 14e
 	// TODO: (R16) If old AMF does not have UE context for another access type (i.e. non-3GPP access),
 	// the Old AMF unsubscribes with the UDM for subscription data using Nudm_SDM_unsubscribe
