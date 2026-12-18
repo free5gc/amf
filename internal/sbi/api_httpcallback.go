@@ -8,6 +8,7 @@ import (
 
 	amf_context "github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/internal/logger"
+	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/metrics/sbi"
@@ -274,6 +275,16 @@ func (s *Server) DeregistrationNotificationProcedure(
 
 	// Preserve the UE context while the other access is not deregistered.
 	if !ue.State[other].Is(amf_context.Deregistered) {
+		if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION &&
+			ue.State[target].Is(amf_context.Registered) {
+			// Update the target state directly and account for the skipped FSM metrics.
+			business_metrics.DecrGmmStateGauge(string(target), string(amf_context.Registered), ue.GmmStateEnterTime)
+			if ue.CmConnect(target) {
+				business_metrics.DecrUeConnectivityGauge(target)
+			}
+			business_metrics.IncrGmmTransitionCounter(string(amf_context.Registered), string(amf_context.Deregistered))
+			ue.State[target].Set(amf_context.Deregistered)
+		}
 		if target == models.AccessType_3_GPP_ACCESS {
 			ue.Stop3GPPReachabilityTimers()
 		}
