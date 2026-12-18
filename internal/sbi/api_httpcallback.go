@@ -1,6 +1,7 @@
 package sbi
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -239,6 +240,20 @@ func (s *Server) DeregistrationNotificationProcedure(
 ) (
 	problemDetails *models.ProblemDetails, err error,
 ) {
+	target := deregData.AccessType
+	var other models.AccessType
+	switch target {
+	case models.AccessType_3_GPP_ACCESS:
+		other = models.AccessType_NON_3_GPP_ACCESS
+	case models.AccessType_NON_3_GPP_ACCESS:
+		other = models.AccessType_3_GPP_ACCESS
+	default:
+		return nil, fmt.Errorf("invalid access type %q", target)
+	}
+	if ue.State[target] == nil || ue.State[other] == nil {
+		return nil, fmt.Errorf("missing GMM state for access type %q or %q", target, other)
+	}
+
 	// The AMF does not send the Deregistration Request message to the UE for Implicit Deregistration.
 	if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION {
 		// TS 23.502 - 4.2.2.2.2 General Registration
@@ -255,6 +270,10 @@ func (s *Server) DeregistrationNotificationProcedure(
 			}
 			return true
 		})
+	}
+	if !ue.State[other].Is(amf_context.Deregistered) {
+		// TODO: Clean up resources specific to the target access while preserving the other access.
+		return nil, nil
 	}
 	// TS 23.502 - 4.2.2.2.2 General Registration - 14e
 	// TODO: (R16) If old AMF does not have UE context for another access type (i.e. non-3GPP access),

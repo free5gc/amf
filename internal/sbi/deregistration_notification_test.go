@@ -1,0 +1,185 @@
+package sbi
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
+
+	amf_context "github.com/free5gc/amf/internal/context"
+	"github.com/free5gc/amf/internal/sbi/consumer"
+	"github.com/free5gc/openapi/models"
+)
+
+type deregistrationTestApp struct {
+	ServerAmf
+	consumer *consumer.Consumer
+}
+
+func (a *deregistrationTestApp) Consumer() *consumer.Consumer { return a.consumer }
+
+func TestDeregistrationNotificationAccessScope(t *testing.T) {
+	self := amf_context.GetSelf()
+	previousGuamis := self.ServedGuamiList
+	self.ServedGuamiList = []models.Guami{{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe00"}}
+	t.Cleanup(func() { self.ServedGuamiList = previousGuamis })
+
+	const supi = "imsi-208930000001321"
+	threeGPP := models.AccessType_3_GPP_ACCESS
+	nonThreeGPP := models.AccessType_NON_3_GPP_ACCESS
+	for _, tc := range []struct {
+		name       string
+		target     models.AccessType
+		other      models.AccessType
+		otherState string
+		nilState   models.AccessType
+		wantError  bool
+		wantRemove bool
+	}{
+		{name: "invalid access", target: "invalid", wantError: true},
+		{name: "missing 3gpp state", target: threeGPP, other: nonThreeGPP, nilState: threeGPP, wantError: true},
+		{name: "missing non3gpp state", target: threeGPP, other: nonThreeGPP, nilState: nonThreeGPP, wantError: true},
+		{name: "3gpp target other registered idle", target: threeGPP, other: nonThreeGPP, otherState: "registered"},
+		{name: "non3gpp target other registered idle", target: nonThreeGPP, other: threeGPP, otherState: "registered"},
+		{name: "other access authenticating", target: threeGPP, other: nonThreeGPP, otherState: "authentication"},
+		{name: "3gpp target last access", target: threeGPP, other: nonThreeGPP, wantRemove: true},
+		{name: "non3gpp target last access", target: nonThreeGPP, other: threeGPP, wantRemove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ue := self.NewAmfUe(supi)
+			t.Cleanup(func() { ue.Remove() })
+			ue.State[threeGPP].Set(amf_context.Registered)
+			ue.State[nonThreeGPP].Set(amf_context.Registered)
+			if tc.other != "" {
+				switch tc.otherState {
+				case "registered":
+					ue.State[tc.other].Set(amf_context.Registered)
+				case "authentication":
+					ue.State[tc.other].Set(amf_context.Authentication)
+				default:
+					ue.State[tc.other].Set(amf_context.Deregistered)
+				}
+			}
+			if tc.nilState != "" {
+				ue.State[tc.nilState] = nil
+			}
+			sm := amf_context.NewSmContext(1)
+			sm.SetAccessType(threeGPP)
+			ue.StoreSmContext(1, sm)
+			// Non-empty IDs ensure an unintended consumer call would fail the test.
+			if !tc.wantRemove {
+				ue.SdmSubscriptionId = "subscription"
+				ue.PolicyAssociationId = "policy"
+			}
+
+			pd, err := (&Server{}).DeregistrationNotificationProcedure(ue, models.Udm_UECM_DeregistrationData{
+				AccessType: tc.target, DeregReason: models.Udm_UECM_DeregistrationReason_SUBSCRIPTION_WITHDRAWN,
+			})
+			require.Nil(t, pd)
+			if tc.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			stored, found := self.AmfUeFindBySupi(supi)
+			if tc.wantRemove {
+				require.False(t, found)
+				_, found = ue.SmContextFindByPDUSessionID(1)
+				require.False(t, found)
+			} else {
+				require.True(t, found)
+				require.Same(t, ue, stored)
+				require.Equal(t, "subscription", ue.SdmSubscriptionId)
+				require.Equal(t, "policy", ue.PolicyAssociationId)
+				remaining, smFound := ue.SmContextFindByPDUSessionID(1)
+				require.True(t, smFound)
+				require.Same(t, sm, remaining)
+			}
+		})
+	}
+}
+
+func TestDeregistrationNotificationReleasesOnlyTargetSmContexts(t *testing.T) {
+	self := amf_context.GetSelf()
+	previousGuamis, previousOAuth := self.ServedGuamiList, self.OAuth2Required.Load()
+	self.ServedGuamiList = []models.Guami{{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe00"}}
+	self.OAuth2Required.Store(false)
+	t.Cleanup(func() { self.ServedGuamiList = previousGuamis; self.OAuth2Required.Store(previousOAuth) })
+
+	var paths []string
+	smf := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}), &http2.Server{}))
+	t.Cleanup(smf.Close)
+	c, err := consumer.NewConsumer(nil)
+	require.NoError(t, err)
+	server := &Server{ServerAmf: &deregistrationTestApp{consumer: c}}
+	ue := self.NewAmfUe("imsi-208930000001322")
+	t.Cleanup(ue.Remove)
+	ue.State[models.AccessType_NON_3_GPP_ACCESS].Set(amf_context.Registered)
+	for id, access := range map[int32]models.AccessType{
+		1: models.AccessType_3_GPP_ACCESS,
+		2: models.AccessType_NON_3_GPP_ACCESS,
+	} {
+		sm := amf_context.NewSmContext(id)
+		sm.SetAccessType(access)
+		sm.SetSmfUri(smf.URL)
+		sm.SetSmContextRef(string('0' + id))
+		ue.StoreSmContext(id, sm)
+	}
+	pd, err := server.DeregistrationNotificationProcedure(ue, models.Udm_UECM_DeregistrationData{
+		AccessType:  models.AccessType_3_GPP_ACCESS,
+		DeregReason: models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION,
+	})
+	require.NoError(t, err)
+	require.Nil(t, pd)
+	require.Equal(t, []string{"/nsmf-pdusession/v1/sm-contexts/1/release"}, paths)
+	_, found := ue.SmContextFindByPDUSessionID(1)
+	require.False(t, found)
+	_, found = ue.SmContextFindByPDUSessionID(2)
+	require.True(t, found)
+	_, found = self.AmfUeFindBySupi(ue.Supi)
+	require.True(t, found)
+}
+
+func TestDeregistrationNotificationLastAccessNotifiesUDMAndPCF(t *testing.T) {
+	self := amf_context.GetSelf()
+	previousGuamis, previousOAuth := self.ServedGuamiList, self.OAuth2Required.Load()
+	self.ServedGuamiList = []models.Guami{{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe00"}}
+	self.OAuth2Required.Store(false)
+	t.Cleanup(func() { self.ServedGuamiList = previousGuamis; self.OAuth2Required.Store(previousOAuth) })
+
+	var requests []string
+	nf := httptest.NewServer(h2c.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}), &http2.Server{}))
+	t.Cleanup(nf.Close)
+	c, err := consumer.NewConsumer(nil)
+	require.NoError(t, err)
+	server := &Server{ServerAmf: &deregistrationTestApp{consumer: c}}
+	ue := self.NewAmfUe("imsi-208930000001323")
+	t.Cleanup(ue.Remove)
+	ue.State[models.AccessType_3_GPP_ACCESS].Set(amf_context.Registered)
+	ue.SdmSubscriptionId, ue.NudmSDMUri = "subscription", nf.URL
+	ue.PolicyAssociationId, ue.PcfUri = "policy", nf.URL
+	ue.AmPolicyAssociation = &models.Pcf_AMPolCtrl_PolicyAssociation{}
+
+	pd, err := server.DeregistrationNotificationProcedure(ue, models.Udm_UECM_DeregistrationData{
+		AccessType:  models.AccessType_3_GPP_ACCESS,
+		DeregReason: models.Udm_UECM_DeregistrationReason_SUBSCRIPTION_WITHDRAWN,
+	})
+	require.NoError(t, err)
+	require.Nil(t, pd)
+	require.Len(t, requests, 2)
+	require.Contains(t, requests[0], "/sdm-subscriptions/subscription")
+	require.Contains(t, requests[1], "/policies/policy")
+	require.Empty(t, ue.SdmSubscriptionId)
+	require.Empty(t, ue.PolicyAssociationId)
+	_, found := self.AmfUeFindBySupi(ue.Supi)
+	require.False(t, found)
+}
