@@ -252,6 +252,7 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 		want      fsm.StateType
 	}{
 		{"3gpp idle", threeGPP, nonThreeGPP, amf_context.Registered, initial, false, amf_context.Deregistered},
+		{"3gpp idle no key", threeGPP, nonThreeGPP, amf_context.Registered, initial, false, amf_context.Deregistered},
 		{"3gpp connected", threeGPP, nonThreeGPP, amf_context.Registered, initial, true, amf_context.Deregistered},
 		{"non3gpp idle", nonThreeGPP, threeGPP, amf_context.Registered, initial, false, amf_context.Deregistered},
 		{"non3gpp connected", nonThreeGPP, threeGPP, amf_context.Registered, initial, true, amf_context.Deregistered},
@@ -297,6 +298,17 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 			otherArea := []models.Tai{{Tac: "000002"}}
 			newArea := []models.Tai{{Tac: "000003"}}
 			ue.RegistrationArea[tc.target], ue.RegistrationArea[tc.other] = targetArea, otherArea
+			targetNssai := []models.Nssf_NSSel_AllowedSnssai{{AllowedSnssai: &models.Snssai{Sst: 1}}}
+			otherNssai := []models.Nssf_NSSel_AllowedSnssai{{AllowedSnssai: &models.Snssai{Sst: 2}}}
+			newNssai := []models.Nssf_NSSel_AllowedSnssai{{AllowedSnssai: &models.Snssai{Sst: 3}}}
+			if tc.name != "3gpp idle no key" {
+				ue.AllowedNssai[tc.target] = targetNssai
+			}
+			ue.AllowedNssai[tc.other] = otherNssai
+			ue.SubscribedNssai = []models.Nssf_NSSel_SubscribedSnssai{{SubscribedSnssai: &models.Snssai{Sst: 4}}}
+			ue.ConfiguredNssai = []models.Nssf_NSSel_ConfiguredSnssai{{ConfiguredSnssai: &models.Snssai{Sst: 5}}}
+			sliceInfo := &models.Nssf_NSSel_AuthorizedNetworkSliceInfo{}
+			ue.NetworkSliceInfo = sliceInfo
 			otherSM := amf_context.NewSmContext(2)
 			otherSM.SetAccessType(tc.other)
 			ue.StoreSmContext(2, otherSM)
@@ -319,14 +331,23 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 				if tc.reason == initial && tc.state == amf_context.Registered {
 					if i == 0 {
 						require.Nil(t, ue.RegistrationArea[tc.target])
+						require.NotContains(t, ue.AllowedNssai, tc.target)
 						ue.RegistrationArea[tc.target] = newArea
+						ue.AllowedNssai[tc.target] = newNssai
 					} else {
 						require.Equal(t, newArea, ue.RegistrationArea[tc.target])
+						require.Equal(t, newNssai, ue.AllowedNssai[tc.target])
 					}
 				} else {
 					require.Equal(t, targetArea, ue.RegistrationArea[tc.target])
+					require.Equal(t, targetNssai, ue.AllowedNssai[tc.target])
 				}
 				require.Equal(t, otherArea, ue.RegistrationArea[tc.other])
+				require.Contains(t, ue.AllowedNssai, tc.other)
+				require.Equal(t, otherNssai, ue.AllowedNssai[tc.other])
+				require.Equal(t, int32(4), ue.SubscribedNssai[0].SubscribedSnssai.Sst)
+				require.Equal(t, int32(5), ue.ConfiguredNssai[0].ConfiguredSnssai.Sst)
+				require.Same(t, sliceInfo, ue.NetworkSliceInfo)
 				removeTarget := tc.connected && tc.reason == initial && tc.state == amf_context.Registered
 				if removeTarget {
 					require.Nil(t, ue.GetRanUe(tc.target))
@@ -383,6 +404,9 @@ func TestDeregistrationNotificationRanUeRemoveFailure(t *testing.T) {
 	ue.RegistrationArea[target] = []models.Tai{{Tac: "000001"}}
 	otherArea := []models.Tai{{Tac: "000002"}}
 	ue.RegistrationArea[other] = otherArea
+	ue.AllowedNssai[target] = []models.Nssf_NSSel_AllowedSnssai{{AllowedSnssai: &models.Snssai{Sst: 1}}}
+	otherNssai := []models.Nssf_NSSel_AllowedSnssai{{AllowedSnssai: &models.Snssai{Sst: 2}}}
+	ue.AllowedNssai[other] = otherNssai
 	ranUe := attachDeregistrationTestRanUe(t, ue, target)
 	ran := ranUe.Ran
 	ranUe.Ran = nil // Force Remove to fail before detaching anything.
@@ -397,6 +421,9 @@ func TestDeregistrationNotificationRanUeRemoveFailure(t *testing.T) {
 	require.Same(t, ranUe, ue.GetRanUe(target))
 	require.Nil(t, ue.RegistrationArea[target])
 	require.Equal(t, otherArea, ue.RegistrationArea[other])
+	require.NotContains(t, ue.AllowedNssai, target)
+	require.Contains(t, ue.AllowedNssai, other)
+	require.Equal(t, otherNssai, ue.AllowedNssai[other])
 	require.Nil(t, ue.MobileReachableTimer)
 	require.False(t, ue.UeCmRegistered[target])
 	require.True(t, ue.UeCmRegistered[other])

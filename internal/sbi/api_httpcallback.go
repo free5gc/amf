@@ -290,6 +290,7 @@ func (s *Server) DeregistrationNotificationProcedure(
 				}
 			}
 			ue.RegistrationArea[target] = nil
+			delete(ue.AllowedNssai, target)
 		}
 		if target == models.AccessType_3_GPP_ACCESS {
 			ue.Stop3GPPReachabilityTimers()
