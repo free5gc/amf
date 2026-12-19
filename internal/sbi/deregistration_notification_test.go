@@ -31,12 +31,13 @@ type deregistrationTestApp struct {
 
 func (a *deregistrationTestApp) Consumer() *consumer.Consumer { return a.consumer }
 
-func attachDeregistrationTestRanUe(t *testing.T, ue *amf_context.AmfUe, access models.AccessType) {
+func attachDeregistrationTestRanUe(t *testing.T, ue *amf_context.AmfUe, access models.AccessType) *amf_context.RanUe {
 	t.Helper()
 	ran := &amf_context.AmfRan{AnType: access, Log: logger.NgapLog}
 	ranUe, err := ran.NewRanUe(1)
 	require.NoError(t, err)
 	ue.AttachRanUe(ranUe)
+	return ranUe
 }
 
 func TestDeregistrationNotificationAccessScope(t *testing.T) {
@@ -255,9 +256,27 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 		{"non3gpp idle", nonThreeGPP, threeGPP, amf_context.Registered, initial, false, amf_context.Deregistered},
 		{"non3gpp connected", nonThreeGPP, threeGPP, amf_context.Registered, initial, true, amf_context.Deregistered},
 		{"already deregistered", threeGPP, nonThreeGPP, amf_context.Deregistered, initial, false, amf_context.Deregistered},
+		{
+			"already deregistered connected", threeGPP, nonThreeGPP, amf_context.Deregistered,
+			initial, true, amf_context.Deregistered,
+		},
 		{"authentication", threeGPP, nonThreeGPP, amf_context.Authentication, initial, false, amf_context.Authentication},
 		{"security mode", threeGPP, nonThreeGPP, amf_context.SecurityMode, initial, false, amf_context.SecurityMode},
 		{"context setup", threeGPP, nonThreeGPP, amf_context.ContextSetup, initial, false, amf_context.ContextSetup},
+		{
+			"authentication connected", threeGPP, nonThreeGPP, amf_context.Authentication,
+			initial, true, amf_context.Authentication,
+		},
+		{"security mode connected", threeGPP, nonThreeGPP, amf_context.SecurityMode, initial, true, amf_context.SecurityMode},
+		{"context setup connected", threeGPP, nonThreeGPP, amf_context.ContextSetup, initial, true, amf_context.ContextSetup},
+		{
+			"deregistration initiated connected", threeGPP, nonThreeGPP, amf_context.DeregistrationInitiated,
+			initial, true, amf_context.DeregistrationInitiated,
+		},
+		{
+			"other reason connected", threeGPP, nonThreeGPP, amf_context.Registered,
+			models.Udm_UECM_DeregistrationReason_SUBSCRIPTION_WITHDRAWN, true, amf_context.Registered,
+		},
 		{
 			"deregistration initiated", threeGPP, nonThreeGPP, amf_context.DeregistrationInitiated,
 			initial, false, amf_context.DeregistrationInitiated,
@@ -277,8 +296,11 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 			otherSM := amf_context.NewSmContext(2)
 			otherSM.SetAccessType(tc.other)
 			ue.StoreSmContext(2, otherSM)
+			ue.T3512Value = 1
+			otherRan := attachDeregistrationTestRanUe(t, ue, tc.other)
+			var targetRan *amf_context.RanUe
 			if tc.connected {
-				attachDeregistrationTestRanUe(t, ue, tc.target)
+				targetRan = attachDeregistrationTestRanUe(t, ue, tc.target)
 			}
 			require.Equal(t, tc.connected, ue.CmConnect(tc.target))
 			notification := models.Udm_UECM_DeregistrationData{AccessType: tc.target, DeregReason: tc.reason}
@@ -290,6 +312,34 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 				require.True(t, ue.State[tc.other].Is(amf_context.Registered))
 				require.False(t, ue.UeCmRegistered[tc.target])
 				require.True(t, ue.UeCmRegistered[tc.other])
+				removeTarget := tc.connected && tc.reason == initial && tc.state == amf_context.Registered
+				if removeTarget {
+					require.Nil(t, ue.GetRanUe(tc.target))
+					require.Nil(t, targetRan.GetAmfUe())
+					require.Nil(t, targetRan.Ran.RanUeFindByRanUeNgapID(targetRan.RanUeNgapId))
+					_, found := self.RanUePool.Load(targetRan.AmfUeNgapId)
+					require.False(t, found)
+					if tc.target == threeGPP {
+						require.Nil(t, ue.MobileReachableTimer)
+						require.Nil(t, ue.ImplicitDeregistrationTimer)
+					}
+				} else {
+					require.Equal(t, targetRan, ue.GetRanUe(tc.target))
+				}
+				require.Same(t, otherRan, ue.GetRanUe(tc.other))
+				require.Same(t, ue, otherRan.GetAmfUe())
+				require.Same(t, otherRan, otherRan.Ran.RanUeFindByRanUeNgapID(otherRan.RanUeNgapId))
+				storedRan, found := self.RanUePool.Load(otherRan.AmfUeNgapId)
+				require.True(t, found)
+				require.Same(t, otherRan, storedRan)
+			}
+			if tc.connected && tc.reason == initial && tc.state == amf_context.Registered {
+				newRan := attachDeregistrationTestRanUe(t, ue, tc.target)
+				pd, err := (&Server{}).DeregistrationNotificationProcedure(ue, notification)
+				require.NoError(t, err)
+				require.Nil(t, pd)
+				require.Same(t, newRan, ue.GetRanUe(tc.target))
+				require.Same(t, ue, newRan.GetAmfUe())
 			}
 			stored, found := self.AmfUeFindBySupi(ue.Supi)
 			require.True(t, found)
@@ -302,6 +352,34 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 			require.True(t, ue.ContextValid)
 		})
 	}
+}
+
+func TestDeregistrationNotificationRanUeRemoveFailure(t *testing.T) {
+	self := amf_context.GetSelf()
+	previousGuamis := self.ServedGuamiList
+	self.ServedGuamiList = []models.Guami{{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe00"}}
+	t.Cleanup(func() { self.ServedGuamiList = previousGuamis })
+	ue := self.NewAmfUe("imsi-208930000001329")
+	t.Cleanup(ue.Remove)
+	target, other := models.AccessType_3_GPP_ACCESS, models.AccessType_NON_3_GPP_ACCESS
+	ue.State[target].Set(amf_context.Registered)
+	ue.State[other].Set(amf_context.Registered)
+	ue.UeCmRegistered[target], ue.UeCmRegistered[other] = true, true
+	ranUe := attachDeregistrationTestRanUe(t, ue, target)
+	ran := ranUe.Ran
+	ranUe.Ran = nil // Force Remove to fail before detaching anything.
+	defer func() { ranUe.Ran = ran }()
+	ue.MobileReachableTimer = amf_context.NewTimer(time.Hour, 0, func(int32) {}, func() {})
+	pd, err := (&Server{}).DeregistrationNotificationProcedure(ue, models.Udm_UECM_DeregistrationData{
+		AccessType: target, DeregReason: models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION,
+	})
+	require.NoError(t, err)
+	require.Nil(t, pd)
+	require.True(t, ue.State[target].Is(amf_context.Deregistered))
+	require.Same(t, ranUe, ue.GetRanUe(target))
+	require.Nil(t, ue.MobileReachableTimer)
+	require.False(t, ue.UeCmRegistered[target])
+	require.True(t, ue.UeCmRegistered[other])
 }
 
 func metricValue(t *testing.T, metric prometheus.Metric) float64 {

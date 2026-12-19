@@ -284,6 +284,11 @@ func (s *Server) DeregistrationNotificationProcedure(
 			}
 			business_metrics.IncrGmmTransitionCounter(string(amf_context.Registered), string(amf_context.Deregistered))
 			ue.State[target].Set(amf_context.Deregistered)
+			if ranUe := ue.GetRanUe(target); ranUe != nil {
+				if removeErr := ranUe.Remove(); removeErr != nil {
+					ue.GmmLog.Errorf("Remove target RanUe failed: %v", removeErr)
+				}
+			}
 		}
 		if target == models.AccessType_3_GPP_ACCESS {
 			ue.Stop3GPPReachabilityTimers()
