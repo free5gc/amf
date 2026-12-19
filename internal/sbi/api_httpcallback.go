@@ -1,12 +1,14 @@
 package sbi
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	amf_context "github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/internal/logger"
+	business_metrics "github.com/free5gc/amf/internal/metrics/business"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/metrics/sbi"
@@ -239,6 +241,20 @@ func (s *Server) DeregistrationNotificationProcedure(
 ) (
 	problemDetails *models.ProblemDetails, err error,
 ) {
+	target := deregData.AccessType
+	var other models.AccessType
+	switch target {
+	case models.AccessType_3_GPP_ACCESS:
+		other = models.AccessType_NON_3_GPP_ACCESS
+	case models.AccessType_NON_3_GPP_ACCESS:
+		other = models.AccessType_3_GPP_ACCESS
+	default:
+		return nil, fmt.Errorf("invalid access type %q", target)
+	}
+	if ue.State[target] == nil || ue.State[other] == nil {
+		return nil, fmt.Errorf("missing GMM state for access type %q or %q", target, other)
+	}
+
 	// The AMF does not send the Deregistration Request message to the UE for Implicit Deregistration.
 	if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION {
 		// TS 23.502 - 4.2.2.2.2 General Registration
@@ -256,6 +272,35 @@ func (s *Server) DeregistrationNotificationProcedure(
 			return true
 		})
 	}
+
+	// Preserve the UE context while the other access is not deregistered.
+	if !ue.State[other].Is(amf_context.Deregistered) {
+		if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION &&
+			ue.State[target].Is(amf_context.Registered) {
+			// Update the target state directly and account for the skipped FSM metrics.
+			business_metrics.DecrGmmStateGauge(string(target), string(amf_context.Registered), ue.GmmStateEnterTime)
+			if ue.CmConnect(target) {
+				business_metrics.DecrUeConnectivityGauge(target)
+			}
+			business_metrics.IncrGmmTransitionCounter(string(amf_context.Registered), string(amf_context.Deregistered))
+			ue.State[target].Set(amf_context.Deregistered)
+			if ranUe := ue.GetRanUe(target); ranUe != nil {
+				if removeErr := ranUe.Remove(); removeErr != nil {
+					ue.GmmLog.Errorf("Remove target RanUe failed: %v", removeErr)
+				}
+			}
+			ue.RegistrationArea[target] = nil
+			delete(ue.AllowedNssai, target)
+		}
+		if target == models.AccessType_3_GPP_ACCESS {
+			ue.Stop3GPPReachabilityTimers()
+		}
+		// UDM has notified this AMF that it no longer serves this access; update the local UECM record.
+		ue.UeCmRegistered[target] = false
+		// TODO: Clean up resources specific to the target access while preserving the other access.
+		return nil, nil
+	}
+
 	// TS 23.502 - 4.2.2.2.2 General Registration - 14e
 	// TODO: (R16) If old AMF does not have UE context for another access type (i.e. non-3GPP access),
 	// the Old AMF unsubscribes with the UDM for subscription data using Nudm_SDM_unsubscribe
