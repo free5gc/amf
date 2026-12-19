@@ -293,6 +293,10 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 			ue.State[tc.other].Set(amf_context.Registered)
 			ue.UeCmRegistered[tc.target], ue.UeCmRegistered[tc.other] = true, true
 			ue.SdmSubscriptionId, ue.PolicyAssociationId, ue.ContextValid = "kept-subscription", "kept-policy", true
+			targetArea := []models.Tai{{Tac: "000001"}}
+			otherArea := []models.Tai{{Tac: "000002"}}
+			newArea := []models.Tai{{Tac: "000003"}}
+			ue.RegistrationArea[tc.target], ue.RegistrationArea[tc.other] = targetArea, otherArea
 			otherSM := amf_context.NewSmContext(2)
 			otherSM.SetAccessType(tc.other)
 			ue.StoreSmContext(2, otherSM)
@@ -312,6 +316,17 @@ func TestDeregistrationNotificationTargetGmmState(t *testing.T) {
 				require.True(t, ue.State[tc.other].Is(amf_context.Registered))
 				require.False(t, ue.UeCmRegistered[tc.target])
 				require.True(t, ue.UeCmRegistered[tc.other])
+				if tc.reason == initial && tc.state == amf_context.Registered {
+					if i == 0 {
+						require.Nil(t, ue.RegistrationArea[tc.target])
+						ue.RegistrationArea[tc.target] = newArea
+					} else {
+						require.Equal(t, newArea, ue.RegistrationArea[tc.target])
+					}
+				} else {
+					require.Equal(t, targetArea, ue.RegistrationArea[tc.target])
+				}
+				require.Equal(t, otherArea, ue.RegistrationArea[tc.other])
 				removeTarget := tc.connected && tc.reason == initial && tc.state == amf_context.Registered
 				if removeTarget {
 					require.Nil(t, ue.GetRanUe(tc.target))
@@ -365,6 +380,9 @@ func TestDeregistrationNotificationRanUeRemoveFailure(t *testing.T) {
 	ue.State[target].Set(amf_context.Registered)
 	ue.State[other].Set(amf_context.Registered)
 	ue.UeCmRegistered[target], ue.UeCmRegistered[other] = true, true
+	ue.RegistrationArea[target] = []models.Tai{{Tac: "000001"}}
+	otherArea := []models.Tai{{Tac: "000002"}}
+	ue.RegistrationArea[other] = otherArea
 	ranUe := attachDeregistrationTestRanUe(t, ue, target)
 	ran := ranUe.Ran
 	ranUe.Ran = nil // Force Remove to fail before detaching anything.
@@ -377,6 +395,8 @@ func TestDeregistrationNotificationRanUeRemoveFailure(t *testing.T) {
 	require.Nil(t, pd)
 	require.True(t, ue.State[target].Is(amf_context.Deregistered))
 	require.Same(t, ranUe, ue.GetRanUe(target))
+	require.Nil(t, ue.RegistrationArea[target])
+	require.Equal(t, otherArea, ue.RegistrationArea[other])
 	require.Nil(t, ue.MobileReachableTimer)
 	require.False(t, ue.UeCmRegistered[target])
 	require.True(t, ue.UeCmRegistered[other])

@@ -289,6 +289,7 @@ func (s *Server) DeregistrationNotificationProcedure(
 					ue.GmmLog.Errorf("Remove target RanUe failed: %v", removeErr)
 				}
 			}
+			ue.RegistrationArea[target] = nil
 		}
 		if target == models.AccessType_3_GPP_ACCESS {
 			ue.Stop3GPPReachabilityTimers()
