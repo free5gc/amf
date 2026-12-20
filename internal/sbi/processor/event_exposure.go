@@ -2,6 +2,7 @@ package processor
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -119,9 +120,11 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		amfSelf.UePool.Range(func(key, value interface{}) bool {
 			ue := value.(*context.AmfUe)
 			ue.Lock.Lock()
-			ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
-			*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
-			contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
+			if isUeSelected(ue, subscription) {
+				ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
+				*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
+				contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
+			}
 			ue.Lock.Unlock()
 			return true
 		})
@@ -131,7 +134,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		amfSelf.UePool.Range(func(key, value interface{}) bool {
 			ue := value.(*context.AmfUe)
 			ue.Lock.Lock()
-			if ue.GroupID == subscription.GroupId {
+			if ue.GroupID == subscription.GroupId && isUeSelected(ue, subscription) {
 				ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
 				*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
 				contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
@@ -174,6 +177,10 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			ue.Lock.Lock()
 			defer ue.Lock.Unlock()
 
+			// Only report on the UEs the subscription was applied to above.
+			if _, ok := ue.EventSubscriptionsInfo[newSubscriptionID]; !ok {
+				return true
+			}
 			if isImmediate {
 				p.subReports(ue, newSubscriptionID)
 			}
@@ -197,22 +204,24 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			ue.Lock.Lock()
 			defer ue.Lock.Unlock()
 
+			// Only report on the UEs the subscription was applied to above.
+			if _, ok := ue.EventSubscriptionsInfo[newSubscriptionID]; !ok {
+				return true
+			}
 			if isImmediate {
 				p.subReports(ue, newSubscriptionID)
 			}
-			if ue.GroupID == subscription.GroupId {
-				for i, flag := range immediateFlags {
-					if flag {
-						report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
-						if ok {
-							reportlist = append(reportlist, report)
-						}
+			for i, flag := range immediateFlags {
+				if flag {
+					report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+					if ok {
+						reportlist = append(reportlist, report)
 					}
 				}
-				// delete subscription
-				if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
-					delete(ue.EventSubscriptionsInfo, newSubscriptionID)
-				}
+			}
+			// delete subscription
+			if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+				delete(ue.EventSubscriptionsInfo, newSubscriptionID)
 			}
 			return true
 		})
@@ -246,6 +255,40 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 	}
 
 	return createdEventSubscription, nil
+}
+
+// isUeSelected reports whether the Include/Exclude SUPI/GPSI lists of an AnyUE or GroupId
+// subscription select the UE; matching the GroupId itself is left to the caller.
+//
+// TS 29.518 6.2.6.2.2 defines these lists for group subscriptions only and does not specify
+// how they combine. Here they also apply to AnyUE, an exclusion overrides an inclusion, and a
+// UE matches when either its SUPI or one of its GPSIs is listed. Absent or empty include lists
+// select every UE, and an empty identity never matches.
+//
+// The caller must hold ue.Lock.
+func isUeSelected(ue *context.AmfUe, subscription *models.Amf_EvtExpos_AmfEventSubscription) bool {
+	isListed := func(supiList, gpsiList []string) bool {
+		matchGpsi := func(gpsi string) bool {
+			return gpsi != "" && slices.Contains(gpsiList, gpsi)
+		}
+		if ue.Supi != "" && slices.Contains(supiList, ue.Supi) {
+			return true
+		}
+		if matchGpsi(ue.Gpsi) {
+			return true
+		}
+		// ue.Gpsi only holds the first GPSI provided by the UDM
+		return ue.AccessAndMobilitySubscriptionData != nil &&
+			slices.ContainsFunc(ue.AccessAndMobilitySubscriptionData.Gpsis, matchGpsi)
+	}
+
+	if isListed(subscription.ExcludeSupiList, subscription.ExcludeGpsiList) {
+		return false
+	}
+	if len(subscription.IncludeSupiList) == 0 && len(subscription.IncludeGpsiList) == 0 {
+		return true
+	}
+	return isListed(subscription.IncludeSupiList, subscription.IncludeGpsiList)
 }
 
 func (p *Processor) HandleDeleteAMFEventSubscription(c *gin.Context) {
