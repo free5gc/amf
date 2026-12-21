@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -186,6 +187,54 @@ func TestEapConfirmationErrorEndsTheAuthentication(t *testing.T) {
 			msg, err := nasMessage.Parse(downlink.NASPDU.Value, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, msg.MsgType())
+		})
+	}
+}
+
+// Regression for free5gc/free5gc#1587: TS 29.509 allows both cases for hex digits in HXRES*.
+func TestHresStarValidationCaseInsensitive(t *testing.T) {
+	const anType = models.AccessType_3_GPP_ACCESS
+	sum := sha256.Sum256(append(append([]byte{}, secureExchangeRand...), secureExchangeResStar...))
+	hxres := hex.EncodeToString(sum[16:])
+	for _, tc := range []struct {
+		name  string
+		hxres string
+	}{
+		{"lowercase", hxres},
+		{"uppercase", strings.ToUpper(hxres)},
+		{"mixed case", strings.ToUpper(hxres[:16]) + hxres[16:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ue, _ := newNssaiTestUe(t)
+			amfSelf := context.GetSelf()
+			saved := amfSelf.SecurityAlgorithm
+			t.Cleanup(func() { amfSelf.SecurityAlgorithm = saved })
+			amfSelf.SecurityAlgorithm = context.SecurityAlgorithm{
+				IntegrityOrder: []uint8{uint8(nasMessage.AlgIntegrity128NIA2)},
+				CipheringOrder: []uint8{uint8(nasMessage.AlgCiphering128NEA0)},
+			}
+			ue.UESecurityCapability = ie.UESecCapability{Length: 2, EA05G: true, IA2_128_5G: true}
+			ue.State[anType].Set(context.Authentication)
+			ue.IdentityTypeUsedForRegistration = ie.IdType_5GS_SUCI
+			ue.AusfUri = newSecureExchangeAusf(t)
+			ue.AuthenticationCtx = &models.Ausf_UEAU_UEAuthenticationCtx{
+				AuthType: models.Ausf_UEAU_AuthType_5_G_AKA,
+				Var5gAuthData: models.Ausf_UEAU_Av5gAka{
+					Rand:      hex.EncodeToString(secureExchangeRand),
+					HxresStar: tc.hxres,
+				},
+				Links: map[string][]models.Link{"5g-aka": {{
+					Href: ue.AusfUri + "/nausf-auth/v1/ue-authentications/1/5g-aka-confirmation",
+				}}},
+			}
+
+			defer ue.StopT3560()
+			require.NoError(t, GmmFSM.SendEvent(ue.State[anType], GmmMessageEvent, fsm.ArgsType{
+				ArgAmfUe:      ue,
+				ArgAccessType: anType,
+				ArgNASMessage: &nasMessage.AuthRsp{AuthRspParam: &ie.AuthRspParam{Res: secureExchangeResStar}},
+			}, logger.GmmLog))
+			require.True(t, ue.State[anType].Is(context.SecurityMode), "GMM state is %s", ue.State[anType].Current())
 		})
 	}
 }
