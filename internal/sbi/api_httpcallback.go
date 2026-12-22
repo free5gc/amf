@@ -1,6 +1,7 @@
 package sbi
 
 import (
+	"mime"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -116,10 +117,23 @@ func (s *Server) HTTPAmPolicyControlUpdateNotifyTerminate(c *gin.Context) {
 }
 
 func (s *Server) HTTPN1MessageNotify(c *gin.Context) {
+	mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	if err != nil || mediaType != multipartrelate {
+		rsp := models.ProblemDetails{
+			Title:  "Unsupported Media Type",
+			Status: http.StatusUnsupportedMediaType,
+			Detail: "Content-Type must be multipart/related",
+		}
+		c.Set(sbi.IN_PB_DETAILS_CTX_STR, "UNSUPPORTED_MEDIA_TYPE")
+		c.Header("Content-Type", "application/problem+json")
+		c.JSON(http.StatusUnsupportedMediaType, rsp)
+		return
+	}
+
 	var n1MessageNotify models.N1MessageNotifyRequestBody
 	n1MessageNotify.JsonData = new(models.Amf_Comm_N1MessageNotification)
 
-	err := c.ShouldBindWith(&n1MessageNotify, openapi.MultipartRelatedBinding{})
+	err = c.ShouldBindWith(&n1MessageNotify, openapi.MultipartRelatedBinding{})
 	if err != nil {
 		logger.CallbackLog.Errorf("%s%+v", reqbody, err)
 		rsp := models.ProblemDetails{
