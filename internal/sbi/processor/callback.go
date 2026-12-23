@@ -320,6 +320,24 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 		return problemDetails
 	}
 
+	if seafData := registrationCtxtContainer.UeContext.SeafData; seafData != nil && seafData.NgKsi == nil {
+		return &models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_IE_MISSING",
+			Detail: "Missing IE [NgKsi] in SeafData",
+		}
+	}
+	sessionContextList := registrationCtxtContainer.UeContext.SessionContextList
+	for index := range sessionContextList {
+		if sessionContextList[index].SNssai == nil {
+			return &models.ProblemDetails{
+				Status: http.StatusBadRequest,
+				Cause:  "MANDATORY_IE_MISSING",
+				Detail: fmt.Sprintf("Missing IE [SNssai] in SessionContextList[%d]", index),
+			}
+		}
+	}
+
 	if registrationCtxtContainer.RanNodeId == nil {
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusBadRequest,

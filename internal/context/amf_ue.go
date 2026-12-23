@@ -1019,7 +1019,9 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 	if ueContext.SeafData != nil {
 		seafData := ueContext.SeafData
 
-		ue.NgKsi = *seafData.NgKsi
+		if seafData.NgKsi != nil {
+			ue.NgKsi = *seafData.NgKsi
+		}
 		if seafData.KeyAmf != nil {
 			if seafData.KeyAmf.KeyType == models.Amf_Comm_KeyAmfType_KAMF {
 				ue.Kamf = seafData.KeyAmf.KeyVal
@@ -1074,6 +1076,9 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 
 	if len(ueContext.SessionContextList) > 0 {
 		for index := range ueContext.SessionContextList {
+			if ueContext.SessionContextList[index].SNssai == nil {
+				continue
+			}
 			smContext := SmContext{
 				pduSessionID: ueContext.SessionContextList[index].PduSessionId,
 				smContextRef: ueContext.SessionContextList[index].SmContextRef,
