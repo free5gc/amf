@@ -19,6 +19,7 @@ import (
 	util_oauth "github.com/free5gc/amf/internal/util"
 	"github.com/free5gc/amf/pkg/app"
 	"github.com/free5gc/amf/pkg/factory"
+	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/httpwrapper"
 	logger_util "github.com/free5gc/util/logger"
@@ -63,6 +64,8 @@ func NewServer(amf ServerAmf, tlsKeyLogPath string) (*Server, error) {
 		return nil, err
 	}
 	s.httpServer.ErrorLog = log.New(logger.SBILog.WriterLevel(logrus.ErrorLevel), "HTTP2: ", 0)
+
+	openapi.ConfigureOAuthServerTLS(s.httpServer)
 
 	return s, nil
 }

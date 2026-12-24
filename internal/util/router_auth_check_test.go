@@ -13,6 +13,7 @@ import (
 	"github.com/free5gc/amf/internal/util"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
+	"github.com/free5gc/openapi/testutil"
 )
 
 const (
@@ -35,6 +36,8 @@ func (m *mockAMFContext) AuthorizationCheck(token string, serviceName models.Nrf
 }
 
 func TestRouterAuthorizationCheck_Check(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	fixture.Configure(t, "https://nrf.example")
 	// Mock gin.Context
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -90,6 +93,7 @@ func TestRouterAuthorizationCheck_Check(t *testing.T) {
 			var testService models.Nrf_NFMgmt_ServiceName = "testService"
 
 			rac := util.NewRouterAuthorizationCheck(testService)
+			c.Request.TLS = fixture.ConnectionState()
 			rac.Check(c, newMockAMFContext())
 			if w.Code != tt.want.statusCode {
 				t.Errorf("StatusCode should be %d, but got %d", tt.want.statusCode, w.Code)
@@ -169,5 +173,19 @@ func TestHTTPSmContextStatusNotify(t *testing.T) {
 	}
 	if !processor.called {
 		t.Errorf("Expected HandleSmContextStatusNotify to be called")
+	}
+}
+
+func (m *mockAMFContext) OAuth2Enabled() bool { return true }
+
+func TestOAuthRejectsMissingTLS(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	c.Request.Header.Set("Authorization", Valid)
+	rac := util.NewRouterAuthorizationCheck(models.Nrf_NFMgmt_ServiceName("testService"))
+	rac.Check(c, newMockAMFContext())
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("request without TLS reached protected route: %d", w.Code)
 	}
 }

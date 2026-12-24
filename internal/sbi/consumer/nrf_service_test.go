@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -13,6 +14,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,6 +27,7 @@ import (
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
 	Nnrf_NFDiscovery "github.com/free5gc/openapi/nrf/NFDisc"
+	"github.com/free5gc/openapi/testutil"
 	"github.com/free5gc/util/nfheartbeat"
 )
 
@@ -361,11 +365,19 @@ func TestSendRegisterNFInstance(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := newNrfTestConsumer(t)
+			nrfURI := testNrfUri
+			if tt.applyOAuth2 && tt.wantOAuth2 {
+				nrfURI = strings.Replace(testNrfUri, "http:", "https:", 1)
+				c.Context().NrfUri = nrfURI
+				c.Context().UriScheme = models.UriScheme_HTTPS
+				testutil.NewTLS(t).Configure(t, nrfURI)
+				openapi.InterceptInnerHttp2Client(t, true)
+			}
 			if tt.wantOAuth2 {
 				c.Context().NrfCertPem = writeTestNRFCertificate(t)
 			}
 
-			gock.New(testNrfUri).
+			gock.New(nrfURI).
 				Put(testNfIdPath).
 				Reply(tt.status).
 				JSON(tt.body)
@@ -388,4 +400,67 @@ func TestSendRegisterNFInstance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Exercise the real AMF consumer and shared TLS client against an NRF fixture.
+// NRF database policy and JWT issuance remain covered by NRF's own tests.
+func TestRegistrationAndOAuthOverMutualTLS(t *testing.T) {
+	fixture := testutil.NewTLS(t)
+	var registrations, tokens, discoveries atomic.Int32
+	server := fixture.Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.VerifiedChains) == 0 {
+			t.Error("request reached NRF without an authenticated TLS client")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPut:
+			registrations.Add(1)
+			require.Empty(t, r.Header.Get("Authorization"), "registration precedes OAuth discovery")
+			var profile models.Nrf_NFMgmt_NFProfile
+			if err := json.NewDecoder(r.Body).Decode(&profile); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			profile.CustomInfo = map[string]interface{}{"oauth2": true}
+			w.WriteHeader(http.StatusCreated)
+			if err := json.NewEncoder(w).Encode(profile); err != nil {
+				t.Error(err)
+			}
+		case http.MethodPost:
+			tokens.Add(1)
+			if _, err := w.Write([]byte(`{"access_token":"fixture-token","token_type":"Bearer","expires_in":60}`)); err != nil {
+				t.Error(err)
+			}
+		case http.MethodGet:
+			discoveries.Add(1)
+			require.Equal(t, "Bearer fixture-token", r.Header.Get("Authorization"))
+			if _, err := w.Write([]byte(`{"nfInstances":[]}`)); err != nil {
+				t.Error(err)
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	self := newTestAmfContext()
+	self.NrfUri, self.UriScheme, self.NrfCertPem = server.URL, models.UriScheme_HTTPS, writeTestNRFCertificate(t)
+	self.NfId = "11111111-1111-4111-8111-111111111111"
+	c := newTestConsumer(t, self)
+	require.NoError(t, c.SendRegisterNFInstance(testCtx(t), true))
+	require.True(t, self.OAuth2Required.Load())
+	target, requester := models.Nrf_NFMgmt_NFType_UDM, models.Nrf_NFMgmt_NFType_AMF
+	ctx, _, err := self.GetTokenCtxForNRF(models.Nrf_NFMgmt_ServiceName_NNRF_DISC)
+	require.NoError(t, err)
+	configuration := Nnrf_NFDiscovery.NewConfiguration()
+	configuration.SetBasePath(server.URL)
+	client := Nnrf_NFDiscovery.NewAPIClient(configuration)
+	_, err = client.NFInstancesStoreApi.SearchNFInstances(ctx, &Nnrf_NFDiscovery.SearchNFInstancesRequest{
+		TargetNfType: &target, RequesterNfType: &requester,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), registrations.Load())
+	require.Equal(t, int32(1), tokens.Load())
+	require.Equal(t, int32(1), discoveries.Load())
 }
