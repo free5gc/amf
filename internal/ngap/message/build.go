@@ -457,6 +457,13 @@ func BuildHandoverRequest(
 	if amfUe == nil {
 		return nil, fmt.Errorf("ranUe or amfUe is nil")
 	}
+	if ue.Ran == nil {
+		return nil, fmt.Errorf("ran is nil")
+	}
+	allowedNSSAI := buildAllowedNSSAI(amfUe.AllowedNssai[ue.Ran.AnType])
+	if len(allowedNSSAI.List) == 0 {
+		return nil, fmt.Errorf("allowed NSSAI is empty for access type %s", ue.Ran.AnType)
+	}
 	if amfUe.AccessAndMobilitySubscriptionData == nil ||
 		amfUe.AccessAndMobilitySubscriptionData.SubscribedUeAmbr == nil {
 		return nil, fmt.Errorf("subscribed UE AMBR is nil")
@@ -470,7 +477,7 @@ func BuildHandoverRequest(
 		UESecurityCapabilities:             buildUESecurityCapabilities(amfUe),
 		SecurityContext:                    buildSecurityContext(amfUe),
 		PDUSessionResourceSetupListHOReq:   &setupList,
-		AllowedNSSAI:                       buildAllowedNSSAIFromModels(context.GetSelf().PlmnSupportList[0].SNssaiList),
+		AllowedNSSAI:                       allowedNSSAI,
 		MaskedIMEISV:                       buildMaskedIMEISV(amfUe),
 		SourceToTargetTransparentContainer: &sourceToTargetContainer,
 		GUAMI:                              buildGUAMI(context.GetSelf().ServedGuamiList[0]),
@@ -508,13 +515,20 @@ func BuildPathSwitchRequestAcknowledge(
 	if amfUe == nil {
 		return nil, fmt.Errorf("ranUe or amfUe is nil")
 	}
+	if ue.Ran == nil {
+		return nil, fmt.Errorf("ran is nil")
+	}
+	allowedNSSAI := buildAllowedNSSAI(amfUe.AllowedNssai[ue.Ran.AnType])
+	if len(allowedNSSAI.List) == 0 {
+		return nil, fmt.Errorf("allowed NSSAI is empty for access type %s", ue.Ran.AnType)
+	}
 	response := &ngapMessage.PathSwitchRequestAcknowledge{
 		AMFUENGAPID:                    &ngapIE.AMFUENGAPID{Value: ue.AmfUeNgapId},
 		RANUENGAPID:                    &ngapIE.RANUENGAPID{Value: ue.RanUeNgapId},
 		UESecurityCapabilities:         buildUESecurityCapabilities(amfUe),
 		SecurityContext:                buildSecurityContext(amfUe),
 		PDUSessionResourceSwitchedList: &switchedList,
-		AllowedNSSAI:                   buildAllowedNSSAIFromModels(context.GetSelf().PlmnSupportList[0].SNssaiList),
+		AllowedNSSAI:                   allowedNSSAI,
 		CoreNetworkAssistanceInformationForInactive: coreNetworkAssistanceInformation,
 		RRCInactiveTransitionReportRequest:          rrcInactiveTransitionReportRequest,
 		CriticalityDiagnostics:                      criticalityDiagnostics,
@@ -881,15 +895,6 @@ func buildPLMNSupportList(values []factory.PlmnSupportItem) *ngapIE.PLMNSupportL
 func buildAllowedNSSAI(values []models.Nssf_NSSel_AllowedSnssai) *ngapIE.AllowedNSSAI {
 	result := ngapConvert.AllowedNssaiToNgap(values)
 	return &result
-}
-
-func buildAllowedNSSAIFromModels(values []models.Snssai) *ngapIE.AllowedNSSAI {
-	result := &ngapIE.AllowedNSSAI{}
-	for _, value := range values {
-		snssai := ngapConvert.SNssaiToNgap(value)
-		result.List = append(result.List, ngapIE.AllowedNSSAIItem{SNSSAI: &snssai})
-	}
-	return result
 }
 
 func buildUESecurityCapabilities(amfUe *context.AmfUe) *ngapIE.UESecurityCapabilities {
