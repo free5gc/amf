@@ -1,6 +1,7 @@
 package consumer
 
 import (
+	"net/http"
 	"regexp"
 	"sync"
 
@@ -185,25 +186,69 @@ func (s *npcfService) AMPolicyControlUpdate(
 	return nil, err
 }
 
+// AMPolicyControlDelete deletes the AM policy association of ue. First it tries again to delete the
+// associations of replaced registrations that ue keeps in ReplacedAmPolicyAssociations.
 func (s *npcfService) AMPolicyControlDelete(ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
-	client := s.getAMPolicyClient(ue.PcfUri)
+	s.deleteReplacedAMPolicyAssociations(ue)
+	problemDetails, err = s.deleteAMPolicyAssociation(amf_context.AmPolicyAssociationRef{
+		PcfId:               ue.PcfId,
+		PcfUri:              ue.PcfUri,
+		PolicyAssociationId: ue.PolicyAssociationId,
+	})
+	if problemDetails == nil && err == nil {
+		ue.RemoveAmPolicyAssociation()
+	}
+	return problemDetails, err
+}
+
+// deleteReplacedAMPolicyAssociations deletes the associations in ue.ReplacedAmPolicyAssociations and keeps
+// those that the PCF may still have.
+func (s *npcfService) deleteReplacedAMPolicyAssociations(ue *amf_context.AmfUe) {
+	var kept []amf_context.AmPolicyAssociationRef
+	for _, association := range ue.ReplacedAmPolicyAssociations {
+		problemDetails, err := s.deleteAMPolicyAssociation(association)
+		switch {
+		case problemDetails == nil && err == nil:
+			ue.GmmLog.Infof("Deleted AM Policy Association[%s] of a replaced registration",
+				association.PolicyAssociationId)
+		case AMPolicyAssociationNotFound(problemDetails):
+			ue.GmmLog.Infof("PCF has no AM Policy Association[%s] of a replaced registration",
+				association.PolicyAssociationId)
+		default:
+			ue.GmmLog.Warnf("Delete AM Policy Association[%s] of a replaced registration failed: Problem[%+v] Error[%v]",
+				association.PolicyAssociationId, problemDetails, err)
+			kept = append(kept, association)
+		}
+	}
+	ue.ReplacedAmPolicyAssociations = kept
+}
+
+// AMPolicyAssociationNotFound reports whether the PCF rejected a request on an AM policy association
+// because it has no such association (TS 29.507 5.7.3), e.g. after it restarted.
+func AMPolicyAssociationNotFound(problemDetails *models.ProblemDetails) bool {
+	return problemDetails != nil &&
+		(problemDetails.Status == http.StatusNotFound || problemDetails.Cause == "POLICY_ASSOCIATION_NOT_FOUND")
+}
+
+func (s *npcfService) deleteAMPolicyAssociation(
+	association amf_context.AmPolicyAssociationRef,
+) (problemDetails *models.ProblemDetails, err error) {
+	client := s.getAMPolicyClient(association.PcfUri)
 	if client == nil {
 		return nil, openapi.ReportError("pcf not found")
 	}
 
 	ctx, _, ctxErr := amf_context.GetSelf().GetTokenCtxForNFInstance(
-		models.Nrf_NFMgmt_ServiceName_NPCF_AM_POLICY_CONTROL, models.Nrf_NFMgmt_NFType_PCF, ue.PcfId)
+		models.Nrf_NFMgmt_ServiceName_NPCF_AM_POLICY_CONTROL, models.Nrf_NFMgmt_NFType_PCF, association.PcfId)
 	if ctxErr != nil {
 		return nil, ctxErr
 	}
 
 	var deleteReq Npcf_AMPolicy.DeleteIndividualAMPolicyAssociationRequest
-	deleteReq.SetPolAssoId(ue.PolicyAssociationId)
+	deleteReq.SetPolAssoId(association.PolicyAssociationId)
 
 	_, err = client.IndividualAMPolicyAssociationDocumentApi.DeleteIndividualAMPolicyAssociation(ctx, &deleteReq)
-	if err == nil {
-		ue.RemoveAmPolicyAssociation()
-	} else {
+	if err != nil {
 		switch apiErr := err.(type) {
 		// API error
 		case openapi.GenericOpenAPIError:

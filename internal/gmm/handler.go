@@ -956,6 +956,45 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	return true
 }
 
+// terminateReplacedAMPolicyAssociation deletes the AM policy association that ue still holds when an
+// initial registration over anType replaces its 5GMM context (TS 24.501 5.5.1.2.8 f), e.g. one that
+// continues on the stored UE context in continueOnStoredContext): the association belongs to the
+// replaced registration and is deleted like on de-registration (TS 29.507 4.2.5) before
+// HandleInitialRegistration establishes a new one. Otherwise the new association overwrites
+// PolicyAssociationId and the old one stays at the PCF with nothing to delete it.
+//
+// The association is forgotten once the PCF deleted it or answers that it has no such association
+// (e.g. after a restart). After any other failure the PCF may still have it, so it is set aside in
+// ReplacedAmPolicyAssociations and deleted again with the next association, e.g. on de-registration.
+//
+// The AMF keeps one association per UE. While the UE stays registered over the other access the
+// association is left alone, as HandleDeregistrationRequest does: the PCF looks AM policies up by
+// access type for the PDU sessions of that access.
+func terminateReplacedAMPolicyAssociation(ue *context.AmfUe, anType models.AccessType) {
+	if ue.AmPolicyAssociation == nil || ue.PolicyAssociationId == "" || ue.PcfUri == "" {
+		return
+	}
+	otherAccess := models.AccessType_NON_3_GPP_ACCESS
+	if anType == models.AccessType_NON_3_GPP_ACCESS {
+		otherAccess = models.AccessType_3_GPP_ACCESS
+	}
+	if !ue.State[otherAccess].Is(context.Deregistered) {
+		return
+	}
+	ue.GmmLog.Infof("Delete AM Policy Association[%s] of the replaced registration", ue.PolicyAssociationId)
+	problemDetails, err := consumer.GetConsumer().AMPolicyControlDelete(ue)
+	switch {
+	case problemDetails == nil && err == nil:
+		// AMPolicyControlDelete removed it.
+	case consumer.AMPolicyAssociationNotFound(problemDetails):
+		ue.GmmLog.Infof("PCF has no AM Policy Association[%s]", ue.PolicyAssociationId)
+		ue.RemoveAmPolicyAssociation()
+	default:
+		ue.GmmLog.Warnf("AM Policy Control Delete failed, delete it later: Problem[%+v] Error[%v]", problemDetails, err)
+		ue.SetAsideAmPolicyAssociation()
+	}
+}
+
 // HandleInitialRegistration runs with RegistrationMu held, without holding the
 // general UE lock across external NF calls.
 func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) error {
@@ -1037,6 +1076,8 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 			}
 		}
 	}
+
+	terminateReplacedAMPolicyAssociation(ue, anType)
 
 	param := Nnrf_NFDiscovery.SearchNFInstancesRequest{
 		Supi: &ue.Supi,
