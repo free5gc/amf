@@ -197,10 +197,10 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			ue.Lock.Lock()
 			defer ue.Lock.Unlock()
 
-			if isImmediate {
-				p.subReports(ue, newSubscriptionID)
-			}
 			if ue.GroupID == subscription.GroupId {
+				if isImmediate {
+					p.subReports(ue, newSubscriptionID)
+				}
 				for i, flag := range immediateFlags {
 					if flag {
 						report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
@@ -432,7 +432,11 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 }
 
 func (p *Processor) subReports(ue *context.AmfUe, subscriptionId string) {
-	remainReport := ue.EventSubscriptionsInfo[subscriptionId].RemainReports
+	ueSubscription, ok := ue.EventSubscriptionsInfo[subscriptionId]
+	if !ok || ueSubscription == nil {
+		return
+	}
+	remainReport := ueSubscription.RemainReports
 	if remainReport == nil {
 		return
 	}
