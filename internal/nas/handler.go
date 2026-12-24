@@ -98,7 +98,10 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 
 	if amfUe.SecurityContextIsValid() {
 		if holdingAmfUe := ranUe.GetHoldingAmfUe(); holdingAmfUe != nil {
-			gmm_common.ClearHoldingRanUe(holdingAmfUe.GetRanUe(ranUe.Ran.AnType))
+			// An old RanUe that no longer points to holdingAmfUe was released by an earlier ClearHoldingRanUe.
+			if oldRanUe := holdingAmfUe.GetRanUe(ranUe.Ran.AnType); oldRanUe.GetAmfUe() == holdingAmfUe {
+				gmm_common.ClearHoldingRanUe(oldRanUe)
+			}
 			ranUe.ClearHoldingAmfUe()
 		}
 	}
