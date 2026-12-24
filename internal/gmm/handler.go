@@ -2578,7 +2578,7 @@ func HandleAuthenticationResponse(ue *context.AmfUe, accessType models.AccessTyp
 		concat = append(concat, p1...)
 		hResStarBytes := sha256.Sum256(concat)
 		hResStar := hex.EncodeToString(hResStarBytes[16:])
-		hResStarMatches := hResStar == av5gAka.HxresStar
+		hResStarMatches := strings.EqualFold(hResStar, av5gAka.HxresStar)
 		if !hResStarMatches {
 			ue.GmmLog.Errorf("HRES* Validation Failure (received: %s, expected: %s)", hResStar, av5gAka.HxresStar)
 		}
