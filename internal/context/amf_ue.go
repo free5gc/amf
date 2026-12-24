@@ -1366,6 +1366,13 @@ func (ue *AmfUe) startImplicitDeregistrationTimer(value time.Duration) {
 	ue.ImplicitDeregistrationTimer = timer
 }
 
+// Stop3GPPReachabilityTimers stops the 3GPP reachability and implicit deregistration timers.
+func (ue *AmfUe) Stop3GPPReachabilityTimers() {
+	ue.RanUeMu.Lock()
+	defer ue.RanUeMu.Unlock()
+	ue.stopMobileReachableTimers()
+}
+
 // stopMobileReachableTimers stops the mobile reachable timer and the implicit de-registration
 // timer.  The caller must hold ue.RanUeMu.
 func (ue *AmfUe) stopMobileReachableTimers() {
