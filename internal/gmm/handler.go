@@ -761,6 +761,23 @@ func IdentityVerification(ue *context.AmfUe) bool {
 	return ue.Supi != "" || len(ue.GetSuci()) != 0
 }
 
+// storedContextOfSubscriber returns the UE context that this AMF stores for the subscriber ue has
+// authenticated as, if that is another context than ue and ue runs an initial registration. Such a
+// registration continues there (continueOnStoredContext, TS 24.501 5.5.1.2.8 f)) however the UE
+// identified itself: a concealed SUCI is fresh each time (TS 33.501 6.12.4), so only the
+// authenticated SUPI finds the stored context. A UE context transferred from another AMF
+// (ServingAmfChanged) registers on its own context as before.
+func storedContextOfSubscriber(ue *context.AmfUe) *context.AmfUe {
+	if ue.RegistrationType5GS != ie.RegType_InitialReg || ue.UnauthenticatedSupi || ue.ServingAmfChanged ||
+		ue.Supi == "" {
+		return nil
+	}
+	if storedUe, ok := context.GetSelf().AmfUeFindBySupi(ue.Supi); ok && storedUe != ue {
+		return storedUe
+	}
+	return nil
+}
+
 // continueOnStoredContext moves a registration from ue, a new UE context that has authenticated the UE
 // because the REGISTRATION REQUEST failed the integrity check against the UE context it named
 // (ue.AuthenticatingFor), to the UE context stored for the authenticated SUPI. TS 24.501 4.4.4.3 requires
@@ -939,6 +956,45 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	return true
 }
 
+// terminateReplacedAMPolicyAssociation deletes the AM policy association that ue still holds when an
+// initial registration over anType replaces its 5GMM context (TS 24.501 5.5.1.2.8 f), e.g. one that
+// continues on the stored UE context in continueOnStoredContext): the association belongs to the
+// replaced registration and is deleted like on de-registration (TS 29.507 4.2.5) before
+// HandleInitialRegistration establishes a new one. Otherwise the new association overwrites
+// PolicyAssociationId and the old one stays at the PCF with nothing to delete it.
+//
+// The association is forgotten once the PCF deleted it or answers that it has no such association
+// (e.g. after a restart). After any other failure the PCF may still have it, so it is set aside in
+// ReplacedAmPolicyAssociations and deleted again with the next association, e.g. on de-registration.
+//
+// The AMF keeps one association per UE. While the UE stays registered over the other access the
+// association is left alone, as HandleDeregistrationRequest does: the PCF looks AM policies up by
+// access type for the PDU sessions of that access.
+func terminateReplacedAMPolicyAssociation(ue *context.AmfUe, anType models.AccessType) {
+	if ue.AmPolicyAssociation == nil || ue.PolicyAssociationId == "" || ue.PcfUri == "" {
+		return
+	}
+	otherAccess := models.AccessType_NON_3_GPP_ACCESS
+	if anType == models.AccessType_NON_3_GPP_ACCESS {
+		otherAccess = models.AccessType_3_GPP_ACCESS
+	}
+	if !ue.State[otherAccess].Is(context.Deregistered) {
+		return
+	}
+	ue.GmmLog.Infof("Delete AM Policy Association[%s] of the replaced registration", ue.PolicyAssociationId)
+	problemDetails, err := consumer.GetConsumer().AMPolicyControlDelete(ue)
+	switch {
+	case problemDetails == nil && err == nil:
+		// AMPolicyControlDelete removed it.
+	case consumer.AMPolicyAssociationNotFound(problemDetails):
+		ue.GmmLog.Infof("PCF has no AM Policy Association[%s]", ue.PolicyAssociationId)
+		ue.RemoveAmPolicyAssociation()
+	default:
+		ue.GmmLog.Warnf("AM Policy Control Delete failed, delete it later: Problem[%+v] Error[%v]", problemDetails, err)
+		ue.SetAsideAmPolicyAssociation()
+	}
+}
+
 // HandleInitialRegistration runs with RegistrationMu held, without holding the
 // general UE lock across external NF calls.
 func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) error {
@@ -1020,6 +1076,8 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 			}
 		}
 	}
+
+	terminateReplacedAMPolicyAssociation(ue, anType)
 
 	param := Nnrf_NFDiscovery.SearchNFInstancesRequest{
 		Supi: &ue.Supi,

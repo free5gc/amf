@@ -135,6 +135,9 @@ type AmfUe struct {
 	AmPolicyUri                  string
 	AmPolicyAssociation          *models.Pcf_AMPolCtrl_PolicyAssociation
 	RequestTriggerLocationChange bool // true if AmPolicyAssociation.Trigger contains RequestTrigger_LOC_CH
+	// AM policy associations of replaced registrations that the AMF failed to delete while the PCF may still
+	// have them; the AMF deletes them again when it deletes the current association.
+	ReplacedAmPolicyAssociations []AmPolicyAssociationRef
 	/* UeContextForHandover */
 	HandoverNotifyUri string
 	/* N1N2Message */
@@ -951,6 +954,24 @@ func (ue *AmfUe) OnGoing(anType models.AccessType) OnGoing {
 func (ue *AmfUe) RemoveAmPolicyAssociation() {
 	ue.AmPolicyAssociation = nil
 	ue.PolicyAssociationId = ""
+}
+
+// AmPolicyAssociationRef is what the AMF needs to delete an AM policy association at the PCF.
+type AmPolicyAssociationRef struct {
+	PcfId               string
+	PcfUri              string
+	PolicyAssociationId string
+}
+
+// SetAsideAmPolicyAssociation moves the current AM policy association to ReplacedAmPolicyAssociations,
+// so that a new one can be created while the old one is still deleted later.
+func (ue *AmfUe) SetAsideAmPolicyAssociation() {
+	ue.ReplacedAmPolicyAssociations = append(ue.ReplacedAmPolicyAssociations, AmPolicyAssociationRef{
+		PcfId:               ue.PcfId,
+		PcfUri:              ue.PcfUri,
+		PolicyAssociationId: ue.PolicyAssociationId,
+	})
+	ue.RemoveAmPolicyAssociation()
 }
 
 func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext) {

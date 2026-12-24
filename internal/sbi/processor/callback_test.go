@@ -1,9 +1,13 @@
 package processor
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/amf/internal/context"
@@ -109,4 +113,30 @@ func TestSmContextStatusNotifyReleaseCreatesNothing(t *testing.T) {
 	}
 	_, ok := ue.SmContextFindByPDUSessionID(5)
 	require.False(t, ok)
+}
+
+func TestHandleSmContextStatusNotifyRejectsInvalidPduSessionID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ue, _ := newSmContextStatusTestUe(t, false)
+	smContext := context.NewSmContext(0)
+	smContext.SetAccessType(models.AccessType_3_GPP_ACCESS)
+	ue.StoreSmContext(0, smContext)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{
+		{Key: "supi", Value: testSmContextStatusSupi},
+		{Key: "pduSessionId", Value: "abc"},
+	}
+	p := &Processor{}
+	p.HandleSmContextStatusNotify(c, releasedNotification())
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Header().Get("Content-Type"), "application/problem+json")
+	var problemDetails models.ProblemDetails
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problemDetails))
+	require.Len(t, problemDetails.InvalidParams, 1)
+	require.Equal(t, "{pduSessionId}", problemDetails.InvalidParams[0].Param)
+	_, ok := ue.SmContextFindByPDUSessionID(0)
+	require.True(t, ok, "SmContext 0 was deleted")
 }
