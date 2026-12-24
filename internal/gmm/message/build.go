@@ -290,7 +290,7 @@ func initialSecurityModeCommand(
 			msg.ABBA = &ie.ABBA{Abba: ue.ABBA}
 		}
 	}
-
+	ue.BeginSMC()
 	ue.SecurityContextAvailable = true
 	// The NAS COUNTs of the new 5G NAS security context start at zero (TS 24.501 5.4.2.2, 5.4.2.3).
 	payload, err := nas_security.EncodeWithNewSecurityContext(ue, msg, accessType)
