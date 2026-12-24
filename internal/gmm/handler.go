@@ -353,11 +353,14 @@ func forward5GSMMessageToSMF(
 		&smContextUpdateData, smMessage, nil)
 
 	if err != nil {
-		// TODO: error handling
 		ue.GmmLog.Errorf("Update SMContext error [pduSessionID: %d], Error[%v]", pduSessionID, err)
+		gmm_message.SendDLNASTransport(ue.GetRanUe(accessType), ie.PayloadCntrType_N1SMInfo,
+			smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
 		return nil
 	} else if problemDetail != nil {
 		ue.GmmLog.Errorf("Update SMContext failed [pduSessionID: %d], problem[%v]", pduSessionID, problemDetail)
+		gmm_message.SendDLNASTransport(ue.GetRanUe(accessType), ie.PayloadCntrType_N1SMInfo,
+			smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
 		return nil
 	} else if errResponse != nil {
 		errJSON := errResponse.JsonData
