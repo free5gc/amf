@@ -98,7 +98,14 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 
 	if amfUe.SecurityContextIsValid() {
 		if holdingAmfUe := ranUe.GetHoldingAmfUe(); holdingAmfUe != nil {
-			gmm_common.ClearHoldingRanUe(holdingAmfUe.GetRanUe(ranUe.Ran.AnType))
+			oldRanUe := holdingAmfUe.GetRanUe(ranUe.Ran.AnType)
+			gmm_common.ClearHoldingRanUe(oldRanUe)
+			if oldRanUe != nil {
+				// Deferred: if the registration continues on holdingAmfUe, linkNewRanUe still needs oldRanUe, then
+				// replaces it and DetachRanUe ignores it. Otherwise holdingAmfUe would stay CM-CONNECTED over the
+				// released connection.
+				defer holdingAmfUe.DetachRanUe(ranUe.Ran.AnType, oldRanUe)
+			}
 			ranUe.ClearHoldingAmfUe()
 		}
 	}
