@@ -3,14 +3,24 @@ package consumer
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	amf_context "github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/models"
+	Nnrf_NFDiscovery "github.com/free5gc/openapi/nrf/NFDisc"
 	Nudm_SubscriberDataManagement "github.com/free5gc/openapi/udm/SDM"
 	Nudm_UEContextManagement "github.com/free5gc/openapi/udm/UECM"
 	sbi_metrics "github.com/free5gc/util/metrics/sbi"
+)
+
+const (
+	// udmSdmSelectionTimeout is the retry budget for UDM SDM discovery, so a missing UDM
+	// cannot block the registration handler forever. One in-flight request may still exceed it.
+	udmSdmSelectionTimeout = 5 * time.Second
+	// udmSdmSelectionRetryInterval is the wait between two UDM SDM discovery attempts.
+	udmSdmSelectionRetryInterval = 2 * time.Second
 )
 
 type nudmService struct {
@@ -580,4 +590,20 @@ func (s *nudmService) UeCmDeregistration(
 	}
 
 	return nil, nil
+}
+
+// SelectUdmSdmWithTimeout discovers a UDM SDM instance via NRF and stores it in
+// ue.NudmSDMUri, retrying until udmSdmSelectionTimeout elapses.
+func (s *nudmService) SelectUdmSdmWithTimeout(ue *amf_context.AmfUe, nrfUri string) error {
+	return retryWithTimeout("UDM SDM", udmSdmSelectionTimeout, udmSdmSelectionRetryInterval, func() error {
+		param := Nnrf_NFDiscovery.SearchNFInstancesRequest{
+			Supi: &ue.Supi,
+		}
+		err := s.consumer.SearchUdmSdmInstance(
+			ue, nrfUri, models.Nrf_NFMgmt_NFType_UDM, models.Nrf_NFMgmt_NFType_AMF, &param)
+		if err != nil {
+			ue.GmmLog.Errorf("AMF can not select an Nudm_SDM Instance by NRF[Error: %+v]", err)
+		}
+		return err
+	})
 }

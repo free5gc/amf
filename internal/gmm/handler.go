@@ -1442,18 +1442,9 @@ func communicateWithUDM(ue *context.AmfUe, accessType models.AccessType) error {
 func getSubscribedNssai(ue *context.AmfUe) {
 	amfSelf := context.GetSelf()
 	if ue.NudmSDMUri == "" {
-		param := Nnrf_NFDiscovery.SearchNFInstancesRequest{
-			Supi: &ue.Supi,
-		}
-		for {
-			err := consumer.GetConsumer().SearchUdmSdmInstance(
-				ue, amfSelf.NrfUri, models.Nrf_NFMgmt_NFType_UDM, models.Nrf_NFMgmt_NFType_AMF, &param)
-			if err != nil {
-				ue.GmmLog.Errorf("AMF can not select an Nudm_SDM Instance by NRF[Error: %+v]", err)
-				time.Sleep(2 * time.Second)
-			} else {
-				break
-			}
+		if err := consumer.GetConsumer().SelectUdmSdmWithTimeout(ue, amfSelf.NrfUri); err != nil {
+			ue.GmmLog.Errorf("Get Subscribed NSSAI failed: %+v", err)
+			return
 		}
 	}
 	problemDetails, err := consumer.GetConsumer().SDMGetSliceSelectionSubscriptionData(ue)
