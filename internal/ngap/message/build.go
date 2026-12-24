@@ -918,6 +918,26 @@ func buildUESecurityCapabilities(amfUe *context.AmfUe) *ngapIE.UESecurityCapabil
 	if amfUe.UESecurityCapability.IA3_128_5G {
 		nrIntegrity[0] |= 1 << 5
 	}
+	eutraEncryption := []byte{0, 0}
+	if amfUe.UESecurityCapability.EEA1_128 {
+		eutraEncryption[0] |= 1 << 7
+	}
+	if amfUe.UESecurityCapability.EEA2_128 {
+		eutraEncryption[0] |= 1 << 6
+	}
+	if amfUe.UESecurityCapability.EEA3_128 {
+		eutraEncryption[0] |= 1 << 5
+	}
+	eutraIntegrity := []byte{0, 0}
+	if amfUe.UESecurityCapability.EIA1_128 {
+		eutraIntegrity[0] |= 1 << 7
+	}
+	if amfUe.UESecurityCapability.EIA2_128 {
+		eutraIntegrity[0] |= 1 << 6
+	}
+	if amfUe.UESecurityCapability.EIA3_128 {
+		eutraIntegrity[0] |= 1 << 5
+	}
 	return &ngapIE.UESecurityCapabilities{
 		NRencryptionAlgorithms: &ngapIE.NRencryptionAlgorithms{
 			Value: ngapConvert.ByteToBitString(nrEncryption, 16),
@@ -926,10 +946,10 @@ func buildUESecurityCapabilities(amfUe *context.AmfUe) *ngapIE.UESecurityCapabil
 			Value: ngapConvert.ByteToBitString(nrIntegrity, 16),
 		},
 		EUTRAencryptionAlgorithms: &ngapIE.EUTRAencryptionAlgorithms{
-			Value: ngapConvert.ByteToBitString([]byte{0, 0}, 16),
+			Value: ngapConvert.ByteToBitString(eutraEncryption, 16),
 		},
 		EUTRAintegrityProtectionAlgorithms: &ngapIE.EUTRAintegrityProtectionAlgorithms{
-			Value: ngapConvert.ByteToBitString([]byte{0, 0}, 16),
+			Value: ngapConvert.ByteToBitString(eutraIntegrity, 16),
 		},
 	}
 }
