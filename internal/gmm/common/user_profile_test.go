@@ -173,7 +173,6 @@ func TestConcurrentAttachToPooledAmfUeReleasesEveryOldRanUe(t *testing.T) {
 
 	winner := amfUe.RanUe[anType]
 	require.NotNil(t, winner)
-	require.True(t, amfUe.AnTypeFlags[anType])
 
 	var want []int64
 	for _, ranUe := range all {

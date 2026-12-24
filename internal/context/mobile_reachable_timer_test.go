@@ -24,8 +24,7 @@ func newConnectedTestUe(t *testing.T, state fsm.StateType) (*AmfUe, *RanUe, chan
 	})
 
 	ue := &AmfUe{
-		RanUe:       make(map[models.AccessType]*RanUe),
-		AnTypeFlags: make(map[models.AccessType]bool),
+		RanUe: make(map[models.AccessType]*RanUe),
 		State: map[models.AccessType]*fsm.State{
 			models.AccessType_3_GPP_ACCESS:     fsm.NewState(state),
 			models.AccessType_NON_3_GPP_ACCESS: fsm.NewState(Deregistered),

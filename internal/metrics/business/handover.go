@@ -52,14 +52,20 @@ func GetHandoverHandlerMetrics(namespace string) []prometheus.Collector {
 			Subsystem: SUBSYSTEM_NAME,
 			Name:      HANDOVER_DURATION_HISTOGRAM_NAME,
 			Help:      HANDOVER_DURATION_HISTOGRAM_DESC,
+			// Up to 10 s: an N2 handover includes the UE's move to the target cell, which can exceed a second.
 			Buckets: []float64{
 				0.0010,
 				0.0050,
 				0.0100,
+				0.0250,
 				0.0500,
 				0.1000,
+				0.2500,
 				0.5000,
 				1.0000,
+				2.5000,
+				5.0000,
+				10.0000,
 			},
 		},
 		[]string{HANDOVER_TYPE_LABEL, HANDOVER_EVENT_LABEL},
@@ -70,7 +76,7 @@ func GetHandoverHandlerMetrics(namespace string) []prometheus.Collector {
 	return collectors
 }
 
-func incrHoInProgressGauge(hoType string) {
+func IncrHoInProgressGauge(hoType string) {
 	if utils.IsBusinessMetricsEnabled() && IsHandoverMetricsEnabled() {
 		handoverInProgressGauge.With(prometheus.Labels{
 			HANDOVER_TYPE_LABEL: hoType,
@@ -78,7 +84,7 @@ func incrHoInProgressGauge(hoType string) {
 	}
 }
 
-func decrHoInProgressGauge(hoType string) {
+func DecrHoInProgressGauge(hoType string) {
 	if utils.IsBusinessMetricsEnabled() && IsHandoverMetricsEnabled() {
 		handoverInProgressGauge.With(prometheus.Labels{
 			HANDOVER_TYPE_LABEL: hoType,
@@ -110,13 +116,10 @@ func IncrHoEventCounter(handoverType string, handoverEvent string, handoverCause
 		}).Inc()
 
 		switch handoverEvent {
-		case HANDOVER_EVENT_ATTEMPT_VALUE:
-			incrHoInProgressGauge(handoverType)
 		case utils.FailureMetric:
 			fallthrough
 		case utils.SuccessMetric:
 			incrHoEventDurationCounter(handoverType, handoverEvent, hoStartTime)
-			decrHoInProgressGauge(handoverType)
 		}
 	}
 }

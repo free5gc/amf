@@ -1527,6 +1527,8 @@ func handlePathSwitchRequestMain(ran *context.AmfRan,
 	xnHandoverStartTime := time.Now()
 	business_metrics.IncrHoEventCounter(business_metrics.HANDOVER_TYPE_XN_VALUE,
 		business_metrics.HANDOVER_EVENT_ATTEMPT_VALUE, business_metrics.HANDOVER_EMPTY_CAUSE, xnHandoverStartTime)
+	business_metrics.IncrHoInProgressGauge(business_metrics.HANDOVER_TYPE_XN_VALUE)
+	defer business_metrics.DecrHoInProgressGauge(business_metrics.HANDOVER_TYPE_XN_VALUE)
 
 	// TS 38.413 8.4.4.3, 9.2.3.10: a PATH SWITCH REQUEST FAILURE lists the PDU sessions that it releases, here each
 	// PDU session of the request once
@@ -2054,6 +2056,33 @@ func cancelHandoverPreparation(amfUe *context.AmfUe, targetUe *context.RanUe, an
 		ngap_message.CauseChoiceRadioNetwork, ngapType.CauseRadioNetworkPresentHandoverCancelled)
 }
 
+// failHandoverPreparation answers a HANDOVER REQUIRED whose HANDOVER REQUEST could not be sent with a HANDOVER
+// PREPARATION FAILURE (TS 38.413 8.4.1.3), as for a HANDOVER FAILURE from the target: the SMFs cancel the handover
+// they prepared, and the N2 handover ends. The target NG-RAN node never got the request, so its RanUe, if the AMF
+// created one, is only removed.
+func failHandoverPreparation(amfUe *context.AmfUe, sourceUe *context.RanUe) {
+	causeValue := ngapType.CauseRadioNetworkPresentHoFailureInTarget5GCNgranNodeOrTargetSystem
+	causeAll := context.CauseAll{NgapCause: &models.NgApCause{
+		Group: int32(ngap_message.CauseChoiceRadioNetwork),
+		Value: int32(causeValue),
+	}}
+	amfUe.SmContextList.Range(func(key, value interface{}) bool {
+		smContext := value.(*context.SmContext)
+		_, _, _, err := consumer.GetConsumer().SendUpdateSmContextN2HandoverCanceled(amfUe, smContext, causeAll)
+		if err != nil {
+			sourceUe.Log.Errorf("Send UpdateSmContextN2HandoverCanceled Error for pduSessionID[%d]", key.(int32))
+		}
+		return true
+	})
+	if targetUe := sourceUe.TargetUe; targetUe != nil {
+		if err := targetUe.Remove(); err != nil {
+			sourceUe.Log.Errorf("Remove target RanUe error: %v", err)
+		}
+	}
+	ngap_message.SendHandoverPreparationFailure(sourceUe,
+		ngapType.Cause{Choice: &ngapType.CauseRadioNetwork{Value: causeValue}}, nil, nil)
+}
+
 func handleHandoverFailureMain(ran *context.AmfRan,
 	targetUe *context.RanUe,
 	cause *ngapType.Cause,
@@ -2282,8 +2311,14 @@ func handleHandoverRequiredMain(ran *context.AmfRan,
 				},
 			}
 		}
-		ngap_message.SendHandoverRequest(sourceUe, targetRan, tai, *cause, pduSessionReqList,
-			*sourceToTargetTransparentContainer, false)
+		// A target is linked once a HANDOVER REQUEST was sent for the UE. No HANDOVER REQUEST is sent for a duplicate
+		// HANDOVER REQUIRED, and the AMF does not fail the preparation: the source's HANDOVER CANCEL ends it, at the
+		// latest on TNGRELOCprep expiry.
+		duplicate := sourceUe.TargetUe != nil
+		if !ngap_message.SendHandoverRequest(sourceUe, targetRan, tai, *cause, pduSessionReqList,
+			*sourceToTargetTransparentContainer, false) && !duplicate {
+			failHandoverPreparation(amfUe, sourceUe)
+		}
 	}
 }
 
@@ -3016,7 +3051,7 @@ func removeRanUeByInvalidId(ran *context.AmfRan, ranUe *context.RanUe, reason st
 	amfUe := ranUe.GetAmfUe()
 	if amfUe != nil && amfUe.GetRanUe(ran.AnType) == ranUe {
 		if amfUe.HasT3550() {
-			amfUe.State[ranUe.Ran.AnType].Set(context.Registered)
+			amfUe.SetGmmState(ranUe.Ran.AnType, context.Registered)
 		}
 		gmm_common.StopAll5GSMMTimers(amfUe)
 		amfUe.DetachRanUe(ran.AnType, ranUe)

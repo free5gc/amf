@@ -50,13 +50,13 @@ func GetPDUHandlerMetrics(namespace string) []prometheus.Collector {
 	return collectors
 }
 
-func incrActivePduSession(accessType string) {
+func IncrActivePduSession(accessType string) {
 	if utils.IsBusinessMetricsEnabled() && IsPduMetricsEnabled() {
 		pduSessionActiveGauge.With(prometheus.Labels{PDU_SESSION_ACCESS_TYPE_LABEL: accessType}).Inc()
 	}
 }
 
-func decrActivePduSession(accessType string) {
+func DecrActivePduSession(accessType string) {
 	if utils.IsBusinessMetricsEnabled() && IsPduMetricsEnabled() {
 		pduSessionActiveGauge.With(prometheus.Labels{PDU_SESSION_ACCESS_TYPE_LABEL: accessType}).Dec()
 	}
@@ -66,9 +66,9 @@ func IncrPduSessionEventCounter(accessType string, event string) {
 	if utils.IsBusinessMetricsEnabled() && IsPduMetricsEnabled() {
 		switch event {
 		case PDU_SESSION_CREATION_EVENT:
-			incrActivePduSession(accessType)
+			IncrActivePduSession(accessType)
 		case PDU_SESSION_RELEASE_EVENT:
-			decrActivePduSession(accessType)
+			DecrActivePduSession(accessType)
 		}
 
 		pduSessionEventCounter.With(prometheus.Labels{

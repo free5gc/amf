@@ -17,7 +17,6 @@ import (
 func TestAttachRanUeAndCmConnectAreSerialized(t *testing.T) {
 	ue := &AmfUe{
 		RanUe:       make(map[models.AccessType]*RanUe),
-		AnTypeFlags: make(map[models.AccessType]bool),
 		NASLog:      logger.GmmLog,
 		GmmLog:      logger.GmmLog,
 		ProducerLog: logger.ProducerLog,
