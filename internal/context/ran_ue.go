@@ -82,6 +82,9 @@ type RanUe struct {
 	InitialUEMessage      []byte
 	RRCEstablishmentCause string // Received from initial ue message; pattern: ^[0-9a-fA-F]+$
 	UeContextRequest      bool   // Receive UEContextRequest IE from RAN
+	// NRNTNTAIInformation is the TS 38.413 NR-NTN TAI Information protocol
+	// extension of UserLocationInformationNR, when the RAN reports it.
+	NRNTNTAIInformation *ie.NRNTNTAIInformation
 
 	/* send initial context setup request or not*/
 	InitialContextSetup bool
@@ -334,6 +337,14 @@ func (ranUe *RanUe) updateNRLocation(location *ie.UserLocationInformationNR) {
 	ranUe.Location.NrLocation.UeLocationTimestamp = locationTimestamp()
 	if location.TimeStamp != nil {
 		ranUe.Location.NrLocation.AgeOfLocationInformation = timestampToInt32(location.TimeStamp)
+	}
+	if location.IEExtensions != nil {
+		for _, ext := range location.IEExtensions.List {
+			if ext.NRNTNTAIInformation != nil {
+				ranUe.NRNTNTAIInformation = ext.NRNTNTAIInformation
+				break
+			}
+		}
 	}
 	ranUe.syncAmfUeLocation()
 }
