@@ -110,8 +110,6 @@ func TestNasRetransmissionStopsWhenN2ConnectionIsReleased(t *testing.T) {
 		name    string
 		start   func(ranUe *amf_context.RanUe, amfUe *amf_context.AmfUe)
 		aborted func(amfUe *amf_context.AmfUe) bool
-		// timerSendsAll: start sends nothing, every message is sent by the timer
-		timerSendsAll bool
 	}{
 		{
 			name: "T3560 authentication",
@@ -147,9 +145,7 @@ func TestNasRetransmissionStopsWhenN2ConnectionIsReleased(t *testing.T) {
 			aborted: removed,
 		},
 		{
-			// SendNotification only starts T3565, which sends each NOTIFICATION.
-			name:          "T3565 notification",
-			timerSendsAll: true,
+			name: "T3565 notification",
 			start: func(ranUe *amf_context.RanUe, amfUe *amf_context.AmfUe) {
 				amfUe.N1N2Message = &amf_context.N1N2Message{
 					Request: models.N1N2MessageTransferRequestBody{JsonData: &models.Amf_Comm_N1N2MessageTransferReqData{
@@ -220,11 +216,7 @@ func TestNasRetransmissionStopsWhenN2ConnectionIsReleased(t *testing.T) {
 				amfUe.AttachRanUe(ranUe)
 
 				procedure.start(ranUe, amfUe)
-				if procedure.timerSendsAll {
-					require.Empty(t, conn.names(t, 0))
-				} else {
-					require.Equal(t, []string{"DownlinkNASTransport"}, conn.names(t, 0))
-				}
+				require.Equal(t, []string{"DownlinkNASTransport"}, conn.names(t, 0))
 
 				if release.release != nil {
 					release.release(ran, ranUe)

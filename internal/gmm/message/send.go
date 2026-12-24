@@ -109,6 +109,8 @@ func SendNotification(ue *context.RanUe, nasMsg []byte) {
 			}
 		})
 	}
+	isNasMsgSent = true
+	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 }
 
 func SendIdentityRequest(ue *context.RanUe, accessType models.AccessType, typeOfIdentity uint8) {
