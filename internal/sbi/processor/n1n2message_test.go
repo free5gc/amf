@@ -173,7 +173,6 @@ func TestN1N2MessageTransferAfterPagingTimeout(t *testing.T) {
 
 		synctest.Wait()
 
-		require.NotNil(t, ue.T3513)
 		require.Equal(t,
 			context.OnGoingProcedurePaging,
 			ue.OnGoing(anType).Procedure,
@@ -183,9 +182,10 @@ func TestN1N2MessageTransferAfterPagingTimeout(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
 
-		require.Nil(t, ue.T3513)
+		require.Equal(t, context.OnGoingProcedureNothing, ue.OnGoing(anType).Procedure)
 
 		// A new request should be accepted after paging has ended.
+		request.JsonData.Ppi = 2
 		rsp, _, problemDetails, transferErr = p.N1N2MessageTransferProcedure(ue.Supi, "", request)
 
 		require.Nil(t, problemDetails)
@@ -202,5 +202,28 @@ func TestN1N2MessageTransferAfterPagingTimeout(t *testing.T) {
 			models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE,
 			rsp.Cause,
 		)
+
+		pending := ue.N1N2Message
+		require.NotNil(t, pending)
+		for _, ppi := range []int32{2, 5} {
+			other := request
+			data := *request.JsonData
+			data.Ppi = ppi
+			other.JsonData = &data
+			_, _, pd, rejected := p.N1N2MessageTransferProcedure(ue.Supi, "", other)
+			require.Nil(t, pd)
+			require.NotNil(t, rejected)
+			require.NotNil(t, rejected.Error)
+			require.EqualValues(t, http.StatusConflict, rejected.Error.Status)
+			require.Equal(t, "HIGHER_PRIORITY_REQUEST_ONGOING", rejected.Error.Cause)
+			require.Same(t, pending, ue.N1N2Message)
+			require.Equal(t, context.OnGoingProcedurePaging, ue.OnGoing(anType).Procedure)
+		}
+
+		// Rejected requests must leave the replacement paging timer active.
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		require.Equal(t, context.OnGoingProcedureNothing, ue.OnGoing(anType).Procedure)
 	})
 }

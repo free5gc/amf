@@ -902,6 +902,7 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 	if context.GetSelf().T3513Cfg.Enable {
 		cfg := context.GetSelf().T3513Cfg
 		ue.GmmLog.Infof("Start T3513 timer")
+		pending := ue.N1N2Message
 		ue.StartT3513(cfg, func(expireTimes int32) {
 			ue.GmmLog.Warnf("T3513 expires, retransmit Paging (retry: %d)", expireTimes)
 			context.GetSelf().AmfRanPool.Range(func(key, value interface{}) bool {
@@ -916,13 +917,7 @@ func SendPaging(ue *context.AmfUe, ngapBuf []byte) {
 			})
 		}, func() {
 			ue.GmmLog.Warnf("T3513 expires %d times, abort paging procedure", cfg.MaxRetryTimes)
-			if ue.OnGoing(models.AccessType_3_GPP_ACCESS).Procedure != context.OnGoingProcedureN2Handover {
-				callback.SendN1N2TransferFailureNotification(ue, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING)
-			}
-
-			if ue.OnGoing(models.AccessType_3_GPP_ACCESS).Procedure == context.OnGoingProcedurePaging {
-				ue.SetOnGoing(models.AccessType_3_GPP_ACCESS, &context.OnGoing{Procedure: context.OnGoingProcedureNothing})
-			}
+			finishPaging(ue, pending, callback.NotifyN1N2TransferFailure)
 		})
 	}
 
@@ -1394,5 +1389,32 @@ func SendN2Message(
 		SendPDUSessionResourceSetupRequest(ranUe, nasPdu, suList)
 	} else {
 		SendDownlinkNasTransport(ranUe, nasPdu, mobilityRestrictionList)
+	}
+}
+
+func finishPaging(ue *context.AmfUe, pending *context.N1N2Message,
+	notify func(string, string, models.Amf_Comm_N1N2MessageTransferCause) bool,
+) {
+	const access = models.AccessType_3_GPP_ACCESS
+	ue.Lock.Lock()
+	if ue.N1N2Message != pending || ue.OnGoing(access).Procedure != context.OnGoingProcedurePaging {
+		ue.Lock.Unlock()
+		return
+	}
+	ue.SetOnGoing(access, &context.OnGoing{Procedure: context.OnGoingProcedureNothing})
+	if pending == nil || pending.Status != models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE {
+		ue.Lock.Unlock()
+		return
+	}
+	uri, resource := pending.Request.JsonData.N1n2FailureTxfNotifURI, pending.ResourceUri
+	ue.Lock.Unlock()
+
+	// A new request can start while the failure notification is in flight.
+	if uri != "" && notify(uri, resource, models.Amf_Comm_N1N2MessageTransferCause_UE_NOT_RESPONDING) {
+		ue.Lock.Lock()
+		if ue.N1N2Message == pending {
+			ue.N1N2Message = nil
+		}
+		ue.Lock.Unlock()
 	}
 }
