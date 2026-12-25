@@ -1591,10 +1591,7 @@ func handlePathSwitchRequestMain(ran *context.AmfRan,
 		return
 	}
 
-	if amfUe.SecurityContextIsValid() {
-		// Update NH
-		amfUe.UpdateNH()
-	} else {
+	if !amfUe.SecurityContextIsValid() {
 		ranUe.Log.Errorf("No Security Context : SUPI[%s]", amfUe.Supi)
 		cause := &ngapType.Cause{Choice: &ngapType.CauseMisc{Value: ngapType.CauseMiscPresentUnspecified}}
 		ngap_message.SendPathSwitchRequestFailure(ran, sourceAMFUENGAPID.Value, rANUENGAPID.Value,
@@ -1787,6 +1784,9 @@ func handlePathSwitchRequestMain(ran *context.AmfRan,
 				business_metrics.HANDOVER_SWITCH_RAN_ERR, xnHandoverStartTime)
 			return
 		}
+		// Update NH only once the switch has succeeded: a PATH SWITCH REQUEST FAILURE carries no Security Context, so
+		// if each failure advanced the 3-bit NCC, it could wrap around and leave the UE and the gNB with different keys.
+		amfUe.UpdateNH()
 		ngap_message.SendPathSwitchRequestAcknowledge(ranUe, pduSessionResourceSwitchedList,
 			pduSessionResourceReleasedListPSAck, false, nil, nil, nil, xnHandoverStartTime)
 	} else if len(pduSessionResourceReleasedListPSFail.List) > 0 {
