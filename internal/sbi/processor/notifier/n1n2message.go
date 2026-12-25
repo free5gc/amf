@@ -25,26 +25,31 @@ func SendN1N2TransferFailureNotification(ue *amf_context.AmfUe, cause models.Amf
 	}
 	n1n2Message := ue.N1N2Message
 	uri := n1n2Message.Request.JsonData.N1n2FailureTxfNotifURI
-	if n1n2Message.Status == models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE && uri != "" {
-		configuration := Namf_Communication.NewConfiguration()
-		client := Namf_Communication.NewAPIClient(configuration)
-
-		n1N2MsgTxfrFailureNotificationReq := Namf_Communication.N1N2TransferFailureNotificationRequest{
-			RequestBody: &models.Amf_Comm_N1N2MsgTxfrFailureNotification{
-				Cause:          cause,
-				N1n2MsgDataUri: n1n2Message.ResourceUri,
-			},
-		}
-
-		_, err := client.N1N2MessageCollectionCollectionApi.
-			N1N2TransferFailureNotification(context.Background(), uri, &n1N2MsgTxfrFailureNotificationReq)
-
-		if err != nil {
-			HttpLog.Errorln(err.Error())
-		} else {
-			ue.N1N2Message = nil
-		}
+	if n1n2Message.Status == models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE && uri != "" &&
+		NotifyN1N2TransferFailure(uri, n1n2Message.ResourceUri, cause) {
+		ue.N1N2Message = nil
 	}
+}
+
+// NotifyN1N2TransferFailure sends a snapshot without reading or modifying UE state.
+func NotifyN1N2TransferFailure(uri, resource string, cause models.Amf_Comm_N1N2MessageTransferCause) bool {
+	configuration := Namf_Communication.NewConfiguration()
+	client := Namf_Communication.NewAPIClient(configuration)
+
+	n1N2MsgTxfrFailureNotificationReq := Namf_Communication.N1N2TransferFailureNotificationRequest{
+		RequestBody: &models.Amf_Comm_N1N2MsgTxfrFailureNotification{
+			Cause:          cause,
+			N1n2MsgDataUri: resource,
+		},
+	}
+
+	_, err := client.N1N2MessageCollectionCollectionApi.
+		N1N2TransferFailureNotification(context.Background(), uri, &n1N2MsgTxfrFailureNotificationReq)
+	if err != nil {
+		HttpLog.Errorln(err.Error())
+		return false
+	}
+	return true
 }
 
 func SendN1MessageNotify(ue *amf_context.AmfUe, n1class models.Amf_Comm_N1MessageClass, n1Msg []byte,
