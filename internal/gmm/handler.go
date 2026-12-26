@@ -2873,6 +2873,16 @@ func HandleSecurityModeComplete(ue *context.AmfUe, anType models.AccessType, pro
 
 	ue.StopT3560()
 
+	// TS 33.501 6.4.6: when retransmission was requested, the saved initial
+	// request cannot substitute for the protected copy in SECURITY MODE COMPLETE.
+	if ue.RetransmissionOfInitialNASMsg && securityModeComplete.NASMsgCntr == nil {
+		ue.GmmLog.Warn("Missing requested initial NAS message in Security Mode Complete")
+		return GmmFSM.SendEvent(ue.State[anType], SecurityModeFailEvent, fsm.ArgsType{
+			ArgAmfUe:      ue,
+			ArgAccessType: anType,
+		}, logger.GmmLog)
+	}
+
 	if ue.SecurityContextIsValid() {
 		// update Kgnb/Kn3iwf
 		ue.UpdateSecurityContext(anType)
