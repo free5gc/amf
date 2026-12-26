@@ -1902,7 +1902,14 @@ func handleHandoverRequestAcknowledgeMain(ran *context.AmfRan,
 		// per-RAN list.
 		targetUe.RanUeNgapId = rANUENGAPID.Value
 		targetUe.RanUeNgapIdAssigned = true
-		ran.RanUeList.Store(targetUe.RanUeNgapId, targetUe)
+		if owner, loaded := ran.RanUeList.LoadOrStore(targetUe.RanUeNgapId, targetUe); loaded && owner != targetUe {
+			ran.Log.Errorf("Handover target RAN UE NGAP ID %d already occupied", rANUENGAPID.Value)
+			// Keep the target's ID pair for release without replacing the existing mapping.
+			handleHandoverFailureMain(ran, targetUe, &ngapType.Cause{Choice: &ngapType.CauseRadioNetwork{
+				Value: ngapType.CauseRadioNetworkPresentHoFailureInTarget5GCNgranNodeOrTargetSystem,
+			}}, nil, nil)
+			return
+		}
 	}
 	ran.Log.Debugf("Target Ue RanUeNgapID[%d] AmfUeNgapID[%d]", targetUe.RanUeNgapId, targetUe.AmfUeNgapId)
 
