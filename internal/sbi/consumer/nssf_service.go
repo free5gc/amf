@@ -1,7 +1,10 @@
 package consumer
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"sync"
 	"time"
 
@@ -124,7 +127,10 @@ func (s *nssfService) NSSelectionGetForRegistration(
 func (s *nssfService) NSSelectionGetForPduSession(ue *amf_context.AmfUe, snssai models.Snssai) (
 	*models.Nssf_NSSel_AuthorizedNetworkSliceInfo, *models.ProblemDetails, error,
 ) {
-	client := s.getNSSelectionClient(ue.NssfUri)
+	ue.Lock.Lock()
+	nssfID, nssfUri := ue.NssfId, ue.NssfUri
+	ue.Lock.Unlock()
+	client := s.getNSSelectionClient(nssfUri)
 	if client == nil {
 		return nil, nil, openapi.ReportError("nssf not found")
 	}
@@ -145,11 +151,21 @@ func (s *nssfService) NSSelectionGetForPduSession(ue *amf_context.AmfUe, snssai 
 	}
 
 	ctx, _, err := amf_context.GetSelf().GetTokenCtxForNFInstance(
-		models.Nrf_NFMgmt_ServiceName_NNSSF_NSSELECTION, models.Nrf_NFMgmt_NFType_NSSF, ue.NssfId)
+		models.Nrf_NFMgmt_ServiceName_NNSSF_NSSELECTION, models.Nrf_NFMgmt_NFType_NSSF, nssfID)
 	if err != nil {
 		return nil, nil, err
 	}
 	res, localErr := client.NetworkSliceInformationDocumentApi.NSSelectionGet(ctx, &paramOpt)
+
+	var urlErr *url.Error
+	if errors.As(localErr, &urlErr) && !errors.Is(localErr, context.Canceled) {
+		ue.Lock.Lock()
+		if ue.NssfId == nssfID && ue.NssfUri == nssfUri {
+			ue.NssfId = ""
+			ue.NssfUri = ""
+		}
+		ue.Lock.Unlock()
+	}
 
 	if localErr == nil {
 		return res.Nssf_NSSel_AuthorizedNetworkSliceInfo, nil, nil
