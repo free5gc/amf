@@ -119,15 +119,9 @@ func (s *nausfService) SendAuth5gAkaConfirmRequest(ue *amf_context.AmfUe, resSta
 	if err != nil {
 		return nil, nil, err
 	}
-	// confirmUri.RequestURI() = "/nausf-auth/v1/ue-authentications/{authctxId}/5g-aka-confirmation"
-	// splituri = ["","nausf-auth","v1","ue-authentications",{authctxId},"5g-aka-confirmation"]
-	// authctxId = {authctxId}
-	splituri := strings.Split(confirmUri.RequestURI(), "/")
-	authctxId := ""
-	if len(splituri) > 4 {
-		authctxId = splituri[4]
-	} else {
-		return nil, nil, fmt.Errorf("authctxId is nil")
+	authctxId, err := ausfAuthCtxID(confirmUri, "5g-aka-confirmation")
+	if err != nil {
+		return nil, nil, err
 	}
 
 	confirmData := &Nausf_UEAuthentication.UeAuthenticationsAuthCtxId5gAkaConfirmationPutRequest{
@@ -173,15 +167,9 @@ func (s *nausfService) SendEapAuthConfirmRequest(ue *amf_context.AmfUe, eapMsg i
 		return nil, nil, openapi.ReportError("ausf not found")
 	}
 
-	// confirmUri.RequestURI() = "/nausf-auth/v1/ue-authentications/{authctxId}/eap-session"
-	// splituri = ["","nausf-auth","v1","ue-authentications",{authctxId},"eap-session"]
-	// authctxId = {authctxId}
-	splituri := strings.Split(confirmUri.RequestURI(), "/")
-	authctxId := ""
-	if len(splituri) > 4 {
-		authctxId = splituri[4]
-	} else {
-		return nil, nil, fmt.Errorf("authctxId is nil")
+	authctxId, err := ausfAuthCtxID(confirmUri, "eap-session")
+	if err != nil {
+		return nil, nil, err
 	}
 
 	eapSessionReq := Nausf_UEAuthentication.EapAuthMethodRequest{
@@ -221,6 +209,15 @@ func (s *nausfService) SendEapAuthConfirmRequest(ue *amf_context.AmfUe, eapMsg i
 	}
 
 	return response, problemDetails, err
+}
+
+func ausfAuthCtxID(uri *url.URL, operation string) (string, error) {
+	parts := strings.Split(uri.EscapedPath(), "/")
+	n := len(parts)
+	if n < 4 || parts[n-3] != "ue-authentications" || parts[n-2] == "" || parts[n-1] != operation {
+		return "", fmt.Errorf("invalid AUSF confirmation path for %s", operation)
+	}
+	return parts[n-2], nil
 }
 
 func resolveAUSFConfirmationURI(ue *amf_context.AmfUe, linkName string) (*url.URL, string, error) {
