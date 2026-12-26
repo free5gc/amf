@@ -491,8 +491,9 @@ func TestUnverifiedRegistrationAuthenticatesBeforeTheFoundContext(t *testing.T) 
 		newUe := newContext(t, a, victim)
 		a.authenticate(akaResStar)
 		a.ueSec.UplinkCount.Set(0, 0)
-		a.uplink(a.protected(&nas_message.SecModeComplete{},
-			nas_message.SecHdrTypeIntegrityProtectedAndCipheredWithNew5gNasSecCtx))
+		a.uplink(a.protected(&nas_message.SecModeComplete{
+			NASMsgCntr: &ie.NASMsgCntr{Contents: plainNas(t, request)},
+		}, nas_message.SecHdrTypeIntegrityProtectedAndCipheredWithNew5gNasSecCtx))
 
 		procedures, nasMessages := a.sent()
 		require.Equal(t, []string{sentDLNAS, sentRelease}, procedures)
@@ -542,8 +543,9 @@ func TestUnverifiedRegistrationAuthenticatesBeforeTheFoundContext(t *testing.T) 
 			a.authenticate(akaResStar)
 			busy.set(victim)
 			a.ueSec.UplinkCount.Set(0, 0)
-			a.uplink(a.protected(&nas_message.SecModeComplete{},
-				nas_message.SecHdrTypeIntegrityProtectedAndCipheredWithNew5gNasSecCtx))
+			a.uplink(a.protected(&nas_message.SecModeComplete{
+				NASMsgCntr: &ie.NASMsgCntr{Contents: plainNas(t, request)},
+			}, nas_message.SecHdrTypeIntegrityProtectedAndCipheredWithNew5gNasSecCtx))
 
 			procedures, nasMessages := a.sent()
 			require.Equal(t, []string{sentDLNAS, sentRelease}, procedures)
