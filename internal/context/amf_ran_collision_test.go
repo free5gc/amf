@@ -32,7 +32,7 @@ func TestNewRanUeRejectsDuplicateRanUeNgapID(t *testing.T) {
 			require.NoError(t, second.Remove())
 		})
 	}
-	require.Error(t, err)
+	require.True(t, err == ErrRanUeNgapIDOccupied, "unexpected error: %v", err)
 	require.Nil(t, second)
 
 	// The original per-RAN mapping must survive.

@@ -2,6 +2,7 @@ package context
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -23,6 +24,8 @@ const (
 	RanPresentTwifId  = 5
 	RanPresentWagfId  = 6
 )
+
+var ErrRanUeNgapIDOccupied = errors.New("RAN UE NGAP ID already occupied")
 
 type AmfRan struct {
 	RanPresent int
@@ -96,7 +99,7 @@ func (ran *AmfRan) newRanUe(ranUeNgapID int64, assigned bool) (*RanUe, error) {
 	if assigned {
 		if _, loaded := ran.RanUeList.LoadOrStore(ranUeNgapID, &ranUe); loaded {
 			amfUeNGAPIDGenerator.FreeID(amfUeNgapID)
-			return nil, fmt.Errorf("RAN UE NGAP ID %d already occupied", ranUeNgapID)
+			return nil, ErrRanUeNgapIDOccupied
 		}
 	}
 	self.RanUePool.Store(ranUe.AmfUeNgapId, &ranUe)
