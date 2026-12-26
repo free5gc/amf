@@ -557,7 +557,15 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 	var err error
 	ranUe, err = ran.NewRanUe(rANUENGAPID.Value)
 	if err != nil {
-		ran.Log.Errorf("NewRanUe Error: %+v", err)
+		ran.Log.Errorf("NewRanUe Error: %+v, RAN UE NGAP ID: %d", err, rANUENGAPID.Value)
+		if err == context.ErrRanUeNgapIDOccupied {
+			// Another worker claimed the ID after the previous connection was cleared.
+			cause := &ngapType.Cause{Choice: &ngapType.CauseProtocol{
+				Value: ngapType.CauseProtocolPresentMessageNotCompatibleWithReceiverState,
+			}}
+			sendInitialUEMessageError(ran, rANUENGAPID, cause, nil)
+		}
+		return
 	}
 	ran.Log.Debugf("New RanUe [RanUeNgapID: %d]", ranUe.RanUeNgapId)
 
@@ -614,7 +622,7 @@ func handleInitialUEMessageMain(ran *context.AmfRan,
 		item := buildCriticalityDiagnosticsIEItem(ngapType.CriticalityPresentReject,
 			ngapType.ProtocolIEIDFiveGSTMSI, ngapType.TypeOfErrorPresentMissing)
 		iesCriticalityDiagnostics.List = append(iesCriticalityDiagnostics.List, item)
-		sendErrorMessage(ran, nil, rANUENGAPID, iesCriticalityDiagnostics)
+		sendInitialUEMessageError(ran, rANUENGAPID, nil, &iesCriticalityDiagnostics)
 
 		ngap_message.SendUEContextReleaseCommand(ranUe, context.UeContextN2NormalRelease,
 			ngap_message.CauseChoiceProtocol, ngapType.CauseProtocolPresentUnspecified)
@@ -765,17 +773,15 @@ func findAmfUe(ran *context.AmfRan, id, idType string) (*context.AmfUe, bool) {
 	return amfUe, ok
 }
 
-func sendErrorMessage(ran *context.AmfRan, amfUeNgapId *ngapType.AMFUENGAPID, ranUeNgapId *ngapType.RANUENGAPID,
-	iesCriticalityDiagnostics ngapType.CriticalityDiagnosticsIEList,
+func sendInitialUEMessageError(ran *context.AmfRan, ranUeNgapId *ngapType.RANUENGAPID,
+	cause *ngapType.Cause, iesCriticalityDiagnostics *ngapType.CriticalityDiagnosticsIEList,
 ) {
-	ran.Log.Trace("Has missing reject IE(s)")
-
 	procedureCode := ngapProcedure.ProcedureCodeInitialUEMessage
 	triggeringMessage := ngapType.TriggeringMessagePresentInitiatingMessage
 	procedureCriticality := ngapType.CriticalityPresentIgnore
 	criticalityDiagnostics := buildCriticalityDiagnostics(&procedureCode, &triggeringMessage, &procedureCriticality,
-		&iesCriticalityDiagnostics)
-	ngap_message.SendErrorIndication(ran, amfUeNgapId, ranUeNgapId, nil, &criticalityDiagnostics)
+		iesCriticalityDiagnostics)
+	ngap_message.SendErrorIndication(ran, nil, ranUeNgapId, cause, &criticalityDiagnostics)
 }
 
 func handlePDUSessionResourceSetupResponseMain(ran *context.AmfRan,

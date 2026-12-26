@@ -708,3 +708,43 @@ func TestLocalN2ReleaseOfAReleasedUeContextDeactivatesNothing(t *testing.T) {
 
 	require.Empty(t, smf.received())
 }
+
+func TestInitialUEMessageRejectsRanUeNgapIDClaimedDuringRelease(t *testing.T) {
+	e := newHoTestEnv(t, false)
+	smf, smfURL := newLocalReleaseSmf(t, nil)
+	sm, ok := e.amfUe.SmContextFindByPDUSessionID(5)
+	require.True(t, ok)
+	sm.SetSmfUri(smfURL)
+
+	// Simulate another worker taking the ID while the handler waits for the
+	// old connection's deactivation. Remove must leave the new mapping intact.
+	id := e.src.RanUeNgapId
+	other := &amf_context.RanUe{Ran: e.srcRan, RanUeNgapId: id, RanUeNgapIdAssigned: true}
+	smf.answer(func(models.Smf_PDUSess_SmContextUpdateData) int {
+		e.srcRan.RanUeList.Store(id, other)
+		return http.StatusNoContent
+	})
+
+	handleInitialUEMessageMain(e.srcRan, nil, &ngapType.RANUENGAPID{Value: id},
+		&ngapType.NASPDU{Value: []byte{0x7e, 0x00}}, nil, nil, nil, nil)
+
+	require.Same(t, other, e.srcRan.RanUeFindByRanUeNgapID(id))
+	hoRequireSent(t, e.srcConn, "RAN UE NGAP ID collision not reported", "ErrorIndication")
+	msg, err := ngapMessage.Parse(e.srcConn.MsgList[0])
+	require.NoError(t, err)
+	ei, ok := msg.(*ngapMessage.ErrorIndication)
+	require.True(t, ok)
+	require.Nil(t, ei.AMFUENGAPID)
+	require.NotNil(t, ei.RANUENGAPID)
+	require.Equal(t, id, ei.RANUENGAPID.Value)
+	require.NotNil(t, ei.Cause)
+	require.Equal(t, &ngapType.CauseProtocol{
+		Value: ngapType.CauseProtocolPresentMessageNotCompatibleWithReceiverState,
+	}, ei.Cause.Choice)
+	diag := ei.CriticalityDiagnostics
+	require.NotNil(t, diag)
+	require.NotNil(t, diag.ProcedureCode)
+	require.Equal(t, ngapMessage.ProcedureCodeInitialUEMessage, diag.ProcedureCode.Value)
+	require.NotNil(t, diag.TriggeringMessage)
+	require.Equal(t, ngapType.TriggeringMessagePresentInitiatingMessage, diag.TriggeringMessage.Value)
+}
