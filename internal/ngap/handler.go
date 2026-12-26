@@ -1591,6 +1591,48 @@ func handlePathSwitchRequestMain(ran *context.AmfRan,
 		return
 	}
 
+	if existing, loaded := ran.RanUeList.Load(rANUENGAPID.Value); loaded && existing != ranUe {
+		ranUe.Log.Errorf("RAN UE NGAP ID %d already occupied", rANUENGAPID.Value)
+		if pduSessionResourceToBeSwitchedInDLList == nil {
+			return
+		}
+
+		// Reject every requested session before asking the SMF to switch any path.
+		transfer, err := ngapType.MarshalBinary(&ngapType.PathSwitchRequestUnsuccessfulTransfer{
+			Cause: &ngapType.Cause{Choice: &ngapType.CauseProtocol{
+				Value: ngapType.CauseProtocolPresentMessageNotCompatibleWithReceiverState,
+			}},
+		})
+		if err != nil {
+			ranUe.Log.Errorf("Marshal PathSwitchRequestUnsuccessfulTransfer failed: %v", err)
+			return
+		}
+
+		released := &ngapType.PDUSessionResourceReleasedListPSFail{}
+		for _, item := range pduSessionResourceToBeSwitchedInDLList.List {
+			if item.PDUSessionID == nil {
+				continue
+			}
+			released.List = append(released.List, ngapType.PDUSessionResourceReleasedItemPSFail{
+				PDUSessionID:                          item.PDUSessionID,
+				PathSwitchRequestUnsuccessfulTransfer: octetStringPointer(transfer),
+			})
+		}
+		if len(released.List) == 0 {
+			return
+		}
+		ngap_message.SendPathSwitchRequestFailure(
+			ran,
+			sourceAMFUENGAPID.Value,
+			rANUENGAPID.Value,
+			released,
+			nil,
+			business_metrics.HANDOVER_SWITCH_RAN_ERR,
+			xnHandoverStartTime,
+		)
+		return
+	}
+
 	if amfUe.SecurityContextIsValid() {
 		// Update NH
 		amfUe.UpdateNH()
