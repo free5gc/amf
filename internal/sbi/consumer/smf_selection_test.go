@@ -1,6 +1,7 @@
 package consumer
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -126,4 +127,96 @@ func TestSelectSmf(t *testing.T) {
 			require.Equal(t, "test-nsi", sm.NsInstance())
 		})
 	}
+}
+
+func TestSelectSmfRediscoversNssfAfterConnectionFailure(t *testing.T) {
+	const (
+		anType         = models.AccessType_3_GPP_ACCESS
+		deadNssfID     = "dead-nssf"
+		deadNssfUri    = "http://127.0.0.11:8000"
+		healthyNssfID  = "healthy-nssf"
+		healthyNssfUri = "http://127.0.0.12:8000"
+	)
+	snssai := models.Snssai{Sst: 1, Sd: "010203"}
+
+	self := amf_context.GetSelf()
+	oldOAuth := self.OAuth2Required.Load()
+	oldNrfUri := self.NrfUri
+	self.OAuth2Required.Store(false)
+	self.NrfUri = testNrfUri
+	t.Cleanup(func() {
+		self.OAuth2Required.Store(oldOAuth)
+		self.NrfUri = oldNrfUri
+	})
+
+	oldConsumer := consumer
+	t.Cleanup(func() { consumer = oldConsumer })
+	c := newNrfTestConsumer(t)
+	ue := newTestAmfContext().NewAmfUe("")
+	t.Cleanup(ue.Remove)
+	ue.NssfId = deadNssfID
+	ue.NssfUri = deadNssfUri
+
+	gock.New("http://127.0.0.11:8000").
+		Get("/nnssf-nsselection/v2/network-slice-information").
+		ReplyError(errors.New("connection refused"))
+
+	sm, cause, err := c.SelectSmf(ue, anType, 5, snssai, "internet")
+	require.True(t, gock.IsDone(), "the cached NSSF must have been called")
+	require.Nil(t, sm)
+	require.Equal(t, ie.Cause5GMM_PayloadWasNotForwarded, cause)
+	require.Error(t, err)
+	require.Empty(t, ue.NssfId)
+	require.Empty(t, ue.NssfUri)
+
+	gock.New(testNrfUri).
+		Get("/nnrf-disc/v1/nf-instances").
+		MatchParam("target-nf-type", "NSSF").
+		MatchParam("requester-nf-type", "AMF").
+		Reply(http.StatusOK).
+		JSON(models.Nrf_NFDisc_SearchResult{NfInstances: []models.Nrf_NFDisc_NFProfile{{
+			NfInstanceId: healthyNssfID,
+			NfType:       models.Nrf_NFMgmt_NFType_NSSF,
+			NfStatus:     models.Nrf_NFMgmt_NFStatus_REGISTERED,
+			NfServices: []models.Nrf_NFDisc_NFService{{
+				ServiceName:     models.Nrf_NFMgmt_ServiceName_NNSSF_NSSELECTION,
+				NfServiceStatus: models.Nrf_NFMgmt_NFServiceStatus_REGISTERED,
+				Scheme:          models.UriScheme_HTTP,
+				IpEndPoints:     []models.Nrf_NFMgmt_IpEndPoint{{Ipv4Address: "127.0.0.12", Port: 8000}},
+			}},
+		}}})
+	gock.New("http://127.0.0.12:8000").
+		Get("/nnssf-nsselection/v2/network-slice-information").
+		Reply(http.StatusOK).
+		JSON(models.Nssf_NSSel_AuthorizedNetworkSliceInfo{
+			NsiInformation: &models.Nssf_NSSel_NsiInformation{NrfId: testNrfUri, NsiId: "test-nsi"},
+		})
+	gock.New(testNrfUri).
+		Get("/nnrf-disc/v1/nf-instances").
+		MatchParam("target-nf-type", "SMF").
+		MatchParam("requester-nf-type", "AMF").
+		MatchParam("service-names", "nsmf-pdusession").
+		MatchParam("dnn", "internet").
+		Reply(http.StatusOK).
+		JSON(models.Nrf_NFDisc_SearchResult{NfInstances: []models.Nrf_NFDisc_NFProfile{{
+			NfInstanceId: "smf-valid",
+			NfType:       models.Nrf_NFMgmt_NFType_SMF,
+			NfStatus:     models.Nrf_NFMgmt_NFStatus_REGISTERED,
+			NfServices: []models.Nrf_NFDisc_NFService{{
+				ServiceName:     models.Nrf_NFMgmt_ServiceName_NSMF_PDUSESSION,
+				NfServiceStatus: models.Nrf_NFMgmt_NFServiceStatus_REGISTERED,
+				Scheme:          models.UriScheme_HTTP,
+				IpEndPoints:     []models.Nrf_NFMgmt_IpEndPoint{{Ipv4Address: "10.0.0.1", Port: 8000}},
+			}},
+		}}})
+
+	sm, cause, err = c.SelectSmf(ue, anType, 5, snssai, "internet")
+	require.True(t, gock.IsDone(), "the second attempt must rediscover the NSSF through the NRF")
+	require.NoError(t, err)
+	require.Zero(t, cause)
+	require.NotNil(t, sm)
+	require.Equal(t, "smf-valid", sm.SmfID())
+	require.Equal(t, "test-nsi", sm.NsInstance())
+	require.Equal(t, healthyNssfID, ue.NssfId)
+	require.Equal(t, healthyNssfUri, ue.NssfUri)
 }

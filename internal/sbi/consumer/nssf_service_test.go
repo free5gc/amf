@@ -1,11 +1,18 @@
 package consumer
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/h2non/gock"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	amf_context "github.com/free5gc/amf/internal/context"
+	"github.com/free5gc/openapi/models"
 )
 
 func TestRetryWithTimeout(t *testing.T) {
@@ -90,4 +97,84 @@ func TestRetryWithTimeout(t *testing.T) {
 func TestNssfSelectionBudget(t *testing.T) {
 	assert.Positive(t, nssfSelectionRetryInterval)
 	assert.Greater(t, nssfSelectionTimeout, nssfSelectionRetryInterval)
+}
+
+func TestNSSelectionGetForPduSessionKeepsNssfCache(t *testing.T) {
+	const (
+		cachedNssfID       = "cached-nssf"
+		cachedNssfUri      = "http://127.0.0.11:8000"
+		replacementNssfID  = "replacement-nssf"
+		replacementNssfUri = "http://127.0.0.12:8000"
+	)
+
+	self := amf_context.GetSelf()
+	oldOAuth := self.OAuth2Required.Load()
+	self.OAuth2Required.Store(false)
+	t.Cleanup(func() { self.OAuth2Required.Store(oldOAuth) })
+
+	tests := []struct {
+		name        string
+		setup       func(*amf_context.AmfUe)
+		wantNssfID  string
+		wantNssfUri string
+	}{
+		{
+			name: "HTTP error",
+			setup: func(*amf_context.AmfUe) {
+				gock.New("http://127.0.0.11:8000").
+					Get("/nnssf-nsselection/v2/network-slice-information").
+					Reply(http.StatusForbidden).
+					JSON(models.ProblemDetails{
+						Status: http.StatusForbidden,
+						Cause:  "SNSSAI_NOT_SUPPORTED",
+					})
+			},
+			wantNssfID:  cachedNssfID,
+			wantNssfUri: cachedNssfUri,
+		},
+		{
+			name: "canceled request",
+			setup: func(*amf_context.AmfUe) {
+				gock.New("http://127.0.0.11:8000").
+					Get("/nnssf-nsselection/v2/network-slice-information").
+					ReplyError(context.Canceled)
+			},
+			wantNssfID:  cachedNssfID,
+			wantNssfUri: cachedNssfUri,
+		},
+		{
+			name: "stale failure after replacement",
+			setup: func(ue *amf_context.AmfUe) {
+				gock.New("http://127.0.0.11:8000").
+					Get("/nnssf-nsselection/v2/network-slice-information").
+					Map(func(req *http.Request) *http.Request {
+						ue.NssfId = replacementNssfID
+						ue.NssfUri = replacementNssfUri
+						return req
+					}).
+					ReplyError(errors.New("connection refused"))
+			},
+			wantNssfID:  replacementNssfID,
+			wantNssfUri: replacementNssfUri,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldConsumer := consumer
+			t.Cleanup(func() { consumer = oldConsumer })
+			c := newNrfTestConsumer(t)
+			ue := newTestAmfContext().NewAmfUe("")
+			t.Cleanup(ue.Remove)
+			ue.NssfId = cachedNssfID
+			ue.NssfUri = cachedNssfUri
+			tt.setup(ue)
+
+			_, problemDetails, err := c.NSSelectionGetForPduSession(ue, models.Snssai{Sst: 1})
+			require.True(t, gock.IsDone(), "the cached NSSF must have been called")
+			require.True(t, problemDetails != nil || err != nil)
+			require.Equal(t, tt.wantNssfID, ue.NssfId)
+			require.Equal(t, tt.wantNssfUri, ue.NssfUri)
+		})
+	}
 }
