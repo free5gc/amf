@@ -142,12 +142,12 @@ func (p *Processor) SmContextStatusNotifyProcedure(supi string, pduSessionID int
 }
 
 func (p *Processor) HandleAmPolicyControlUpdateNotifyUpdate(c *gin.Context,
-	policyUpdate models.Pcf_AMPolCtrl_PolicyUpdate,
+	policyUpdate models.Pcf_AMPolCtrl_PolicyUpdate, hasTriggers bool,
 ) {
 	logger.ProducerLog.Infoln("Handle AM Policy Control Update Notify [Policy update notification]")
 
 	polAssoID := c.Param("polAssoId")
-	problemDetails := p.AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID, policyUpdate)
+	problemDetails := p.AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID, policyUpdate, hasTriggers)
 
 	if problemDetails != nil {
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
@@ -158,12 +158,12 @@ func (p *Processor) HandleAmPolicyControlUpdateNotifyUpdate(c *gin.Context,
 }
 
 func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
-	policyUpdate models.Pcf_AMPolCtrl_PolicyUpdate,
+	policyUpdate models.Pcf_AMPolCtrl_PolicyUpdate, hasTriggers bool,
 ) *models.ProblemDetails {
 	amfSelf := context.GetSelf()
 
 	ue, ok := amfSelf.AmfUeFindByPolicyAssociationID(polAssoID)
-	if !ok {
+	if !ok || ue == nil {
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusNotFound,
 			Cause:  "CONTEXT_NOT_FOUND",
@@ -175,16 +175,66 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
 
-	ue.AmPolicyAssociation.Triggers = policyUpdate.Triggers
-	ue.RequestTriggerLocationChange = false
+	applyAMPolicyUpdate(ue, &policyUpdate, hasTriggers)
 
-	for _, trigger := range policyUpdate.Triggers {
-		if trigger == models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH {
-			ue.RequestTriggerLocationChange = true
+	// use go routine to write response first to ensure the order of the procedure
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				// Print stack for panic to log. Fatalf() will let program exit.
+				logger.CallbackLog.Fatalf("panic: %v\n%s", p, string(debug.Stack()))
+			}
+		}()
+
+		configurationUpdateCommandFlags := &context.ConfigurationUpdateCommandFlags{
+			NeedGUTI:            true,
+			NeedAllowedNSSAI:    true,
+			NeedConfiguredNSSAI: true,
+			NeedRejectNSSAI:     true,
+			NeedTaiList:         true,
+			NeedNITZ:            true,
+			NeedLadnInformation: true,
 		}
-		// if trigger == models.RequestTrigger_PRA_CH {
-		// TODO: Presence Reporting Area handling (TS 23.503 6.1.2.5, TS 23.501 5.6.11)
-		// }
+
+		// UE is CM-Connected State
+		if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
+			gmm_message.SendConfigurationUpdateCommand(
+				ue,
+				models.AccessType_3_GPP_ACCESS,
+				configurationUpdateCommandFlags,
+			)
+		} else {
+			// UE is CM-IDLE => paging
+			ue.ConfigurationUpdateCommandFlags = configurationUpdateCommandFlags
+
+			ue.SetOnGoing(models.AccessType_3_GPP_ACCESS, &context.OnGoing{
+				Procedure: context.OnGoingProcedurePaging,
+			})
+
+			pkg, err := ngap_message.BuildPaging(ue, nil, false)
+			if err != nil {
+				logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
+				return
+			}
+			ngap_message.SendPaging(ue, pkg)
+		}
+	}()
+	return nil
+}
+
+func applyAMPolicyUpdate(ue *context.AmfUe, policyUpdate *models.Pcf_AMPolCtrl_PolicyUpdate, hasTriggers bool) {
+	if hasTriggers {
+		ue.AmPolicyAssociation.Triggers = policyUpdate.Triggers
+		ue.RequestTriggerLocationChange = false
+
+		for _, trigger := range policyUpdate.Triggers {
+			if trigger == models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH {
+				ue.RequestTriggerLocationChange = true
+			}
+			// if trigger == models.RequestTrigger_PRA_CH {
+			// TODO: Presence Reporting Area handling (TS 23.503 6.1.2.5, TS 23.501 5.6.11)
+			// }
+		}
 	}
 
 	if policyUpdate.ServAreaRes != nil {
@@ -194,51 +244,6 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	if policyUpdate.Rfsp != 0 {
 		ue.AmPolicyAssociation.Rfsp = policyUpdate.Rfsp
 	}
-
-	if ue != nil {
-		// use go routine to write response first to ensure the order of the procedure
-		go func() {
-			defer func() {
-				if p := recover(); p != nil {
-					// Print stack for panic to log. Fatalf() will let program exit.
-					logger.CallbackLog.Fatalf("panic: %v\n%s", p, string(debug.Stack()))
-				}
-			}()
-
-			configurationUpdateCommandFlags := &context.ConfigurationUpdateCommandFlags{
-				NeedGUTI:            true,
-				NeedAllowedNSSAI:    true,
-				NeedConfiguredNSSAI: true,
-				NeedRejectNSSAI:     true,
-				NeedTaiList:         true,
-				NeedNITZ:            true,
-				NeedLadnInformation: true,
-			}
-
-			// UE is CM-Connected State
-			if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
-				gmm_message.SendConfigurationUpdateCommand(ue,
-					models.AccessType_3_GPP_ACCESS,
-					configurationUpdateCommandFlags,
-				)
-			} else {
-				// UE is CM-IDLE => paging
-				ue.ConfigurationUpdateCommandFlags = configurationUpdateCommandFlags
-
-				ue.SetOnGoing(models.AccessType_3_GPP_ACCESS, &context.OnGoing{
-					Procedure: context.OnGoingProcedurePaging,
-				})
-
-				pkg, err := ngap_message.BuildPaging(ue, nil, false)
-				if err != nil {
-					logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
-					return
-				}
-				ngap_message.SendPaging(ue, pkg)
-			}
-		}()
-	}
-	return nil
 }
 
 // TS 29.507 4.2.4.3
