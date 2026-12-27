@@ -55,16 +55,18 @@ func (s *nausfService) SendUEAuthenticationAuthenticateRequest(ue *amf_context.A
 		return nil, nil, openapi.ReportError("ausf not found")
 	}
 
-	amfSelf := amf_context.GetSelf()
-	servedGuami := amfSelf.ServedGuamiList[0]
+	plmn := ue.Tai.PlmnId
+	if plmn == nil || plmn.Mcc == "" || plmn.Mnc == "" {
+		return nil, nil, fmt.Errorf("missing serving PLMN in UE TAI")
+	}
+	mnc, err := strconv.Atoi(plmn.Mnc)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	var authInfo models.Ausf_UEAU_AuthenticationInfo
 	authInfo.SupiOrSuci = ue.GetSuci()
-	if mnc, err := strconv.Atoi(servedGuami.PlmnId.Mnc); err != nil {
-		return nil, nil, err
-	} else {
-		authInfo.ServingNetworkName = fmt.Sprintf("5G:mnc%03d.mcc%s.3gppnetwork.org", mnc, servedGuami.PlmnId.Mcc)
-	}
+	authInfo.ServingNetworkName = fmt.Sprintf("5G:mnc%03d.mcc%s.3gppnetwork.org", mnc, plmn.Mcc)
 	if resynchronizationInfo != nil {
 		authInfo.ResynchronizationInfo = resynchronizationInfo
 	}

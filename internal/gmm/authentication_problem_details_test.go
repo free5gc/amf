@@ -176,7 +176,8 @@ func TestAuthenticationProcedureAUSFRejectionCause(t *testing.T) {
 			t.Cleanup(server.Close)
 			self.NrfUri = server.URL
 			if tc.invalidMNC {
-				self.ServedGuamiList[0].PlmnId.Mnc = "invalid"
+				// Replace the pointer to avoid mutating the shared nssaiTestTai.
+				ue.Tai.PlmnId = &models.PlmnId{Mcc: ue.Tai.PlmnId.Mcc, Mnc: "invalid"}
 			}
 
 			pass, err := AuthenticationProcedure(ue, models.AccessType_3_GPP_ACCESS)
