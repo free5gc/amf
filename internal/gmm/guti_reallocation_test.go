@@ -1,6 +1,10 @@
 package gmm
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +14,7 @@ import (
 	gmm_message "github.com/free5gc/amf/internal/gmm/message"
 	"github.com/free5gc/amf/internal/logger"
 	ngaptesting "github.com/free5gc/amf/internal/ngap/testing"
+	"github.com/free5gc/amf/internal/sbi/consumer"
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/nas/ie"
 	nasMessage "github.com/free5gc/nas/message"
@@ -210,4 +215,91 @@ func TestNewContextGutiIsAssigned(t *testing.T) {
 	sendGutiTestAccept(ue)
 
 	require.Equal(t, guti, ue.Guti)
+}
+
+func TestRegistrationRequestRecognizesEveryServedGuami(t *testing.T) {
+	servedGuamis := []models.Guami{
+		{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe00"},
+		{PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe99"},
+		{PlmnId: &models.PlmnIdNid{Mcc: "310", Mnc: "260"}, AmfId: "cafe77"},
+	}
+	tests := []struct {
+		name   string
+		guami  models.Guami
+		served bool
+	}{
+		{"primary GUAMI", servedGuamis[0], true},
+		{"second GUAMI", servedGuamis[1], true},
+		{"later GUAMI in another PLMN", servedGuamis[2], true},
+		{"foreign AMF", models.Guami{
+			PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"}, AmfId: "cafe11",
+		}, false},
+		{"same AMF ID in an unserved PLMN", models.Guami{
+			PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "94"}, AmfId: "cafe99",
+		}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			amfSelf := context.GetSelf()
+			previousGuamis := amfSelf.ServedGuamiList
+			previousTais := amfSelf.SupportTaiLists
+			previousT3550 := amfSelf.T3550Cfg
+			previousNrfUri := amfSelf.NrfUri
+			previousOAuth := amfSelf.OAuth2Required.Load()
+			previousConfig := factory.AmfConfig
+			t.Cleanup(func() {
+				amfSelf.ServedGuamiList = previousGuamis
+				amfSelf.SupportTaiLists = previousTais
+				amfSelf.T3550Cfg = previousT3550
+				amfSelf.NrfUri = previousNrfUri
+				amfSelf.OAuth2Required.Store(previousOAuth)
+				factory.AmfConfig = previousConfig
+			})
+			ue := newGutiTestUe(t, true)
+			amfSelf.ServedGuamiList = servedGuamis
+			amfSelf.OAuth2Required.Store(false)
+			tmsi := ue.GetTmsi()
+			guti := fmt.Sprintf("%s%s%s%08x", tc.guami.PlmnId.Mcc, tc.guami.PlmnId.Mnc, tc.guami.AmfId, tmsi)
+			ue.SetGuti(guti)
+
+			var mu sync.Mutex
+			var requests []string
+			nrf := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.Method+" "+r.URL.RequestURI())
+				mu.Unlock()
+				http.Error(w, "No previous AMF is available", http.StatusServiceUnavailable)
+			}))
+			nrf.Config.Protocols = new(http.Protocols)
+			nrf.Config.Protocols.SetUnencryptedHTTP2(true)
+			nrf.Start()
+			t.Cleanup(nrf.Close)
+			amfSelf.NrfUri = nrf.URL
+			_, err := consumer.NewConsumer(nssaiTestApp{})
+			require.NoError(t, err)
+
+			err = HandleRegistrationRequest(ue, models.AccessType_3_GPP_ACCESS, 0,
+				gutiTestRegistrationRequest(t, ie.RegType_PeriodicRegUpdating, guti))
+
+			require.NoError(t, err)
+			mu.Lock()
+			recordedRequests := append([]string(nil), requests...)
+			mu.Unlock()
+			t.Logf("presented GUTI=%s; retained GUTI=%s; TMSI before=%d after=%d; NRF requests=%v",
+				guti, ue.GetGuti(), tmsi, ue.GetTmsi(), recordedRequests)
+			if tc.served {
+				require.Equal(t, guti, ue.GetGuti(), "a locally served GUAMI must not replace the UE's GUTI")
+				require.Equal(t, tmsi, ue.GetTmsi())
+				require.False(t, ue.ServingAmfChanged)
+				require.Empty(t, recordedRequests, "a locally served GUAMI must not trigger previous-AMF discovery")
+				found, ok := amfSelf.AmfUeFindByGuti(guti)
+				require.True(t, ok)
+				require.Same(t, ue, found)
+			} else {
+				require.Len(t, recordedRequests, 1, "a foreign GUAMI still requires previous-AMF discovery")
+				require.Contains(t, recordedRequests[0], "/nnrf-disc/v1/nf-instances")
+				require.NotEqual(t, guti, ue.GetGuti(), "failed context transfer still allocates a local GUTI")
+			}
+		})
+	}
 }
