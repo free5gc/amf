@@ -516,16 +516,21 @@ func HandleRegistrationRequest(ue *context.AmfUe, anType models.AccessType, proc
 		ue.PlmnId = util.PlmnIdNidToModelsPlmnId(*guamiFromUeGuti.PlmnId)
 		ue.GmmLog.Infof("MobileIdentity5GS: GUTI[%s]", guti)
 
-		// TODO: support multiple ServedGuami
-		servedGuami := amfSelf.ServedGuamiList[0]
-		if reflect.DeepEqual(guamiFromUeGuti, servedGuami) {
+		servedByThisAmf := false
+		for _, servedGuami := range amfSelf.ServedGuamiList {
+			if reflect.DeepEqual(guamiFromUeGuti, servedGuami) {
+				servedByThisAmf = true
+				break
+			}
+		}
+		if servedByThisAmf {
 			ue.ServingAmfChanged = false
 			// TS 24.501 5.3.3: a new 5G-GUTI is assigned during a successful
 			// registration, so it is allocated when the REGISTRATION ACCEPT is
 			// sent and the UE's 5G-GUTI stays valid if this request is rejected.
 		} else {
-			ue.GmmLog.Infof("Serving AMF has changed: guamiFromUeGuti[%+v], servedGuami[%+v]",
-				guamiFromUeGuti, servedGuami)
+			ue.GmmLog.Infof("Serving AMF has changed: guamiFromUeGuti[%+v], servedGuamiList[%+v]",
+				guamiFromUeGuti, amfSelf.ServedGuamiList)
 			ue.ServingAmfChanged = true
 			previousTmsi := ue.SetGutiAndTmsi(guti, 0) // the previous 5G-TMSI is not the UE's any more
 			context.GetSelf().FreeTmsi(int64(previousTmsi))
