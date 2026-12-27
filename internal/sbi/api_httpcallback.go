@@ -233,6 +233,7 @@ func (s *Server) HTTPHandleDeregistrationNotification(c *gin.Context) {
 // TS 23.502 - 4.2.2.3.3 Network-initiated Deregistration
 // The AMF can initiate this procedure for either explicit (e.g. by O&M intervention) or
 // implicit (e.g. expiring of Implicit Deregistration timer)
+// Initial registration retains the shared UE context while another access still has context.
 func (s *Server) DeregistrationNotificationProcedure(
 	ue *amf_context.AmfUe,
 	deregData models.Udm_UECM_DeregistrationData,
@@ -241,8 +242,22 @@ func (s *Server) DeregistrationNotificationProcedure(
 ) {
 	// The AMF does not send the Deregistration Request message to the UE for Implicit Deregistration.
 	if deregData.DeregReason == models.Udm_UECM_DeregistrationReason_UE_INITIAL_REGISTRATION {
+		var otherAccessType models.AccessType
+		switch deregData.AccessType {
+		case models.AccessType_3_GPP_ACCESS:
+			otherAccessType = models.AccessType_NON_3_GPP_ACCESS
+		case models.AccessType_NON_3_GPP_ACCESS:
+			otherAccessType = models.AccessType_3_GPP_ACCESS
+		default:
+			return &models.ProblemDetails{
+				Status: http.StatusBadRequest,
+				Cause:  "INVALID_MSG_FORMAT",
+				Detail: "Invalid deregistration access type",
+			}, nil
+		}
 		// TS 23.502 - 4.2.2.2.2 General Registration
 		// Invokes the Nsmf_PDUSession_ReleaseSMContext for the corresponding access type
+		hasOtherAccess := false
 		ue.SmContextList.Range(func(key, value interface{}) bool {
 			smContext := value.(*amf_context.SmContext)
 			if smContext.AccessType() == deregData.AccessType {
@@ -252,13 +267,21 @@ func (s *Server) DeregistrationNotificationProcedure(
 				} else if err != nil {
 					ue.GmmLog.Errorf("Release SmContext Error[%v]", err.Error())
 				}
+			} else {
+				hasOtherAccess = true
 			}
 			return true
 		})
+		otherState := ue.State[otherAccessType]
+		hasOtherAccess = hasOtherAccess || ue.UeCmRegistered[otherAccessType] || ue.GetRanUe(otherAccessType) != nil ||
+			(otherState != nil && !otherState.Is(amf_context.Deregistered))
+		if hasOtherAccess {
+			ue.RemoveAccessContext(deregData.AccessType)
+			return nil, nil
+		}
 	}
 	// TS 23.502 - 4.2.2.2.2 General Registration - 14e
-	// TODO: (R16) If old AMF does not have UE context for another access type (i.e. non-3GPP access),
-	// the Old AMF unsubscribes with the UDM for subscription data using Nudm_SDM_unsubscribe
+	// The shared subscription is retained above when another access is kept.
 	if ue.SdmSubscriptionId != "" {
 		problemDetails, err = s.Consumer().SDMUnsubscribe(ue)
 		if problemDetails != nil {
@@ -284,8 +307,7 @@ func (s *Server) DeregistrationNotificationProcedure(
 		}
 	}
 
-	// The old AMF should clean the UE context
-	// TODO: (R16) Only remove the target access UE context
+	// Remove the whole UE for the last access or other deregistration reasons.
 	ue.Remove()
 
 	return nil, nil

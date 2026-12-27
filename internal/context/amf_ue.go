@@ -445,6 +445,35 @@ func (ue *AmfUe) CmIdle(anType models.AccessType) bool {
 	return !ue.CmConnect(anType)
 }
 
+// RemoveAccessContext clears one access while preserving the shared UE context.
+func (ue *AmfUe) RemoveAccessContext(anType models.AccessType) {
+	ue.RanUeMu.Lock()
+	ue.SetGmmStateLocked(anType, Deregistered)
+	if anType == models.AccessType_3_GPP_ACCESS {
+		ue.stopMobileReachableTimers()
+	}
+	ranUe := ue.RanUe[anType]
+	ue.RanUeMu.Unlock()
+	if ranUe != nil {
+		if err := ranUe.Remove(); err != nil {
+			logger.CtxLog.Errorf("Remove RanUe error: %v", err)
+		}
+	}
+
+	ue.UeCmRegistered[anType] = false
+	delete(ue.RegistrationArea, anType)
+	delete(ue.AllowedNssai, anType)
+	delete(ue.ReleaseCause, anType)
+	ue.SetOnGoing(anType, &OnGoing{Procedure: OnGoingProcedureNothing})
+	ue.SmContextList.Range(func(key, value interface{}) bool {
+		smContext := value.(*SmContext)
+		if smContext.AccessType() == anType {
+			ue.DeleteSmContext(smContext.PduSessionID())
+		}
+		return true
+	})
+}
+
 func (ue *AmfUe) Remove() {
 	ue.SetRegistrationAcceptResend(nil)
 	ue.StopT3513()
