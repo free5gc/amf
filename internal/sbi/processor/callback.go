@@ -163,7 +163,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 	amfSelf := context.GetSelf()
 
 	ue, ok := amfSelf.AmfUeFindByPolicyAssociationID(polAssoID)
-	if !ok {
+	if !ok || ue == nil {
 		problemDetails := &models.ProblemDetails{
 			Status: http.StatusNotFound,
 			Cause:  "CONTEXT_NOT_FOUND",
@@ -177,49 +177,48 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 
 	applyAMPolicyUpdate(ue, &policyUpdate, hasTriggers)
 
-	if ue != nil {
-		// use go routine to write response first to ensure the order of the procedure
-		go func() {
-			defer func() {
-				if p := recover(); p != nil {
-					// Print stack for panic to log. Fatalf() will let program exit.
-					logger.CallbackLog.Fatalf("panic: %v\n%s", p, string(debug.Stack()))
-				}
-			}()
-
-			configurationUpdateCommandFlags := &context.ConfigurationUpdateCommandFlags{
-				NeedGUTI:            true,
-				NeedAllowedNSSAI:    true,
-				NeedConfiguredNSSAI: true,
-				NeedRejectNSSAI:     true,
-				NeedTaiList:         true,
-				NeedNITZ:            true,
-				NeedLadnInformation: true,
-			}
-
-			// UE is CM-Connected State
-			if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
-				gmm_message.SendConfigurationUpdateCommand(ue,
-					models.AccessType_3_GPP_ACCESS,
-					configurationUpdateCommandFlags,
-				)
-			} else {
-				// UE is CM-IDLE => paging
-				ue.ConfigurationUpdateCommandFlags = configurationUpdateCommandFlags
-
-				ue.SetOnGoing(models.AccessType_3_GPP_ACCESS, &context.OnGoing{
-					Procedure: context.OnGoingProcedurePaging,
-				})
-
-				pkg, err := ngap_message.BuildPaging(ue, nil, false)
-				if err != nil {
-					logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
-					return
-				}
-				ngap_message.SendPaging(ue, pkg)
+	// use go routine to write response first to ensure the order of the procedure
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				// Print stack for panic to log. Fatalf() will let program exit.
+				logger.CallbackLog.Fatalf("panic: %v\n%s", p, string(debug.Stack()))
 			}
 		}()
-	}
+
+		configurationUpdateCommandFlags := &context.ConfigurationUpdateCommandFlags{
+			NeedGUTI:            true,
+			NeedAllowedNSSAI:    true,
+			NeedConfiguredNSSAI: true,
+			NeedRejectNSSAI:     true,
+			NeedTaiList:         true,
+			NeedNITZ:            true,
+			NeedLadnInformation: true,
+		}
+
+		// UE is CM-Connected State
+		if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
+			gmm_message.SendConfigurationUpdateCommand(
+				ue,
+				models.AccessType_3_GPP_ACCESS,
+				configurationUpdateCommandFlags,
+			)
+		} else {
+			// UE is CM-IDLE => paging
+			ue.ConfigurationUpdateCommandFlags = configurationUpdateCommandFlags
+
+			ue.SetOnGoing(models.AccessType_3_GPP_ACCESS, &context.OnGoing{
+				Procedure: context.OnGoingProcedurePaging,
+			})
+
+			pkg, err := ngap_message.BuildPaging(ue, nil, false)
+			if err != nil {
+				logger.NgapLog.Errorf("Build Paging failed : %s", err.Error())
+				return
+			}
+			ngap_message.SendPaging(ue, pkg)
+		}
+	}()
 	return nil
 }
 

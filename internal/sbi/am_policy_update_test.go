@@ -18,8 +18,12 @@ func TestAMPolicyUpdateTriggerPresence(t *testing.T) {
 	}{
 		{"omitted", `"rfsp":3}`, false, nil},
 		{"explicit null", `"triggers":null}`, true, nil},
-		{"replacement", `"triggers":["LOC_CH"]}`, true,
-			[]models.Pcf_AMPolCtrl_RequestTrigger{models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH}},
+		{
+			name:    "replacement",
+			body:    `"triggers":["LOC_CH"]}`,
+			present: true,
+			want:    []models.Pcf_AMPolCtrl_RequestTrigger{models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var update models.Pcf_AMPolCtrl_PolicyUpdate
