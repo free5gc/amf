@@ -1,6 +1,7 @@
 package sbi
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -47,6 +48,24 @@ func (s *Server) getNotificationRoutes() []Route {
 	}
 }
 
+func decodeAMPolicyUpdate(body []byte, update *models.Pcf_AMPolCtrl_PolicyUpdate) (bool, error) {
+	if err := openapi.Deserialize(update, body, "application/json"); err != nil {
+		return false, err
+	}
+	if update.Triggers != nil {
+		return true, nil
+	}
+
+	// TS 29.507 4.2.3.3: null removes all triggers, omission leaves them unchanged.
+	var fields struct {
+		Triggers json.RawMessage `json:"triggers"`
+	}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return false, err
+	}
+	return fields.Triggers != nil, nil
+}
+
 func (s *Server) HTTPAmPolicyControlUpdateNotifyUpdate(c *gin.Context) {
 	var policyUpdate models.Pcf_AMPolCtrl_PolicyUpdate
 
@@ -64,7 +83,7 @@ func (s *Server) HTTPAmPolicyControlUpdateNotifyUpdate(c *gin.Context) {
 		return
 	}
 
-	err = openapi.Deserialize(&policyUpdate, requestBody, "application/json")
+	hasTriggers, err := decodeAMPolicyUpdate(requestBody, &policyUpdate)
 	if err != nil {
 		logger.CallbackLog.Errorf("%s%+v", reqbody, err)
 		rsp := models.ProblemDetails{
@@ -78,7 +97,7 @@ func (s *Server) HTTPAmPolicyControlUpdateNotifyUpdate(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, rsp)
 		return
 	}
-	s.Processor().HandleAmPolicyControlUpdateNotifyUpdate(c, policyUpdate)
+	s.Processor().HandleAmPolicyControlUpdateNotifyUpdate(c, policyUpdate, hasTriggers)
 }
 
 func (s *Server) HTTPAmPolicyControlUpdateNotifyTerminate(c *gin.Context) {
