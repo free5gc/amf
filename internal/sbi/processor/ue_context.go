@@ -62,6 +62,22 @@ func (p *Processor) CreateUEContextProcedure(
 		}
 		return nil, ueContextCreateError
 	}
+	targetRanNodeId := ueContextCreateData.TargetId.RanNodeId
+	targetRan, ok := amfSelf.AmfRanFindByRanID(*targetRanNodeId)
+	if !ok {
+		logger.CommLog.Warnf("UEContextCreate: target RAN[%+v] is not registered", targetRanNodeId)
+		return nil, &models.CreateUEContextResponse403{
+			JsonData: &models.Amf_Comm_UeContextCreateError{
+				Error: &models.ProblemDetails{
+					Status: http.StatusForbidden,
+					Cause:  "HANDOVER_FAILURE",
+					Detail: "Target RAN is not registered",
+				},
+			},
+		}
+	}
+	// Keep local session data available before the new target context replaces the pooled UE.
+	existingUe, _ := amfSelf.AmfUeFindByUeContextID(ueContextID)
 	// create the UE context in target amf
 	ue := amfSelf.NewAmfUe(ueContextID)
 	ue.Lock.Lock()
@@ -78,22 +94,38 @@ func (p *Processor) CreateUEContextProcedure(
 	// }
 	ue.HandoverNotifyUri = ueContextCreateData.N2NotifyUri
 
-	targetRanNodeId := ueContextCreateData.TargetId.RanNodeId
-	targetRan, ok := amfSelf.AmfRanFindByRanID(*targetRanNodeId)
 	// TS 23.502 4.9.1.3.2 Step 4 Filter PDU Sessions not supported in Target TAI
 	targetTai := *ueContextCreateData.TargetId.Tai
 	supportedPdusessionList := []models.Amf_Comm_N2SmInformation{}
 	for _, smInfo := range ueContextCreateData.PduSessionList {
-		if smInfo.SNssai != nil {
-			if ok && ue.CheckSliceAvailabilityInTargetRan(*smInfo.SNssai, targetRan, targetTai) {
-				supportedPdusessionList = append(supportedPdusessionList, smInfo)
-			} else {
-				ue.ProducerLog.Warnf("Handover Filter: PDU Session %d (S-NSSAI: %+v) not supported in Target TAI %v, skipping.",
-					smInfo.PduSessionId, smInfo.SNssai, targetTai.Tac)
+		// sNssai is conditional in N2 SM information; recover it from the same PDU session.
+		snssai := smInfo.SNssai
+		if snssai == nil {
+			for _, sessionContext := range ueContextCreateData.UeContext.SessionContextList {
+				if sessionContext.PduSessionId == smInfo.PduSessionId && sessionContext.SNssai != nil {
+					snssai = sessionContext.SNssai
+					break
+				}
 			}
-		} else {
-			supportedPdusessionList = append(supportedPdusessionList, smInfo)
 		}
+		if snssai == nil && existingUe != nil {
+			if smContext, found := existingUe.SmContextFindByPDUSessionID(smInfo.PduSessionId); found {
+				localSnssai := smContext.Snssai()
+				snssai = &localSnssai
+			}
+		}
+		if snssai == nil {
+			ue.ProducerLog.Warnf("Handover Filter: PDU Session %d has no S-NSSAI in N2 information or session context, skipping.",
+				smInfo.PduSessionId)
+			continue
+		}
+		if !ue.CheckSliceAvailabilityInTargetRan(*snssai, targetRan, targetTai) {
+			ue.ProducerLog.Warnf("Handover Filter: PDU Session %d (S-NSSAI: %+v) not supported in Target TAI %v, skipping.",
+				smInfo.PduSessionId, snssai, targetTai.Tac)
+			continue
+		}
+		smInfo.SNssai = snssai
+		supportedPdusessionList = append(supportedPdusessionList, smInfo)
 	}
 
 	amfSelf.AmfRanFindByRanID(*ueContextCreateData.TargetId.RanNodeId)
