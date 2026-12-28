@@ -10,6 +10,50 @@ import (
 	ngapMessage "github.com/free5gc/ngap/message"
 )
 
+func TestHandoverRequestAcknowledgeRejectsOccupiedRanUeNgapID(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{"occupied", 42},
+		{"occupied maximum ID", maxRanUeNgapID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHoTestEnv(t, true)
+			owner, err := e.tgtRan.NewRanUe(tc.id)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, owner.Remove()) })
+			smfBefore := len(e.smf.requests())
+
+			dispatchMain(e.tgtRan, newHoTestAck(e, tc.id, 5), nil)
+
+			require.Same(t, owner, e.tgtRan.RanUeFindByRanUeNgapID(tc.id))
+			require.Same(t, e.src, e.amfUe.GetRanUe(hoTestAnType))
+			require.Nil(t, e.src.TargetUe)
+			require.False(t, e.tgt.HandoverCommandSent)
+			require.Equal(t, amf_context.OnGoingProcedureNothing, e.amfUe.OnGoing(hoTestAnType).Procedure)
+			e.smf.requireRequests(t, smfBefore, "SMF preparation not canceled", hoStateCanceled)
+			hoRequireSent(t, e.srcConn, "source not informed", "HandoverPreparationFailure")
+			hoRequireSent(t, e.tgtConn, "target not released", "HandoverRequest", "UEContextReleaseCommand")
+			msg, err := ngapMessage.Parse(e.tgtConn.MsgList[1])
+			require.NoError(t, err)
+			cmd, ok := msg.(*ngapMessage.UEContextReleaseCommand)
+			require.True(t, ok)
+			require.NotNil(t, cmd.UENGAPIDs)
+			require.Equal(t, &ngapType.UENGAPIDPair{
+				AMFUENGAPID: &ngapType.AMFUENGAPID{Value: e.tgt.AmfUeNgapId},
+				RANUENGAPID: &ngapType.RANUENGAPID{Value: tc.id},
+			}, cmd.UENGAPIDs.Choice)
+
+			dispatchMain(e.tgtRan, newHoTestReleaseComplete(e.tgt, tc.id), nil)
+			self := amf_context.GetSelf()
+			require.Nil(t, self.RanUeFindByAmfUeNgapID(e.tgt.AmfUeNgapId))
+			require.Same(t, owner, self.RanUeFindByAmfUeNgapID(owner.AmfUeNgapId))
+			require.Same(t, owner, e.tgtRan.RanUeFindByRanUeNgapID(tc.id))
+		})
+	}
+}
+
 // A repeated HANDOVER REQUEST ACKNOWLEDGE with the same AP IDs must not
 // remove the prepared target or run the preparation again; the HANDOVER
 // NOTIFY that follows completes the handover.
