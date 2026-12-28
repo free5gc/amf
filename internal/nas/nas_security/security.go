@@ -323,6 +323,9 @@ func validateUplinkSecurity(
 			return errMacVerificationFailed()
 		}
 	default:
+		if initialMessage || !secureExchange {
+			return fmt.Errorf("%s is not allowed before secure NAS exchange establishment", msgTypeText())
+		}
 		if !ue.SecurityContextAvailable {
 			return errNoSecurityContext()
 		}
