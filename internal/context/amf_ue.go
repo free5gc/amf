@@ -674,16 +674,17 @@ func (ue *AmfUe) SecurityContextIsValid() bool {
 }
 
 // Kamf Derivation function defined in TS 33.501 Annex A.7
-func (ue *AmfUe) DerivateKamf() {
+//
+// It returns an error instead of leaving ue.Kamf untouched, because a caller that cannot see the
+// failure goes on to the authenticated state with a stale or empty KAMF (TS 33.501 Annex A.7).
+func (ue *AmfUe) DerivateKamf() error {
 	supiRegexp, err := regexp.Compile("(?:imsi|supi)-([0-9]{5,15})")
 	if err != nil {
-		logger.CtxLog.Error(err)
-		return
+		return fmt.Errorf("compile SUPI pattern: %w", err)
 	}
 	groups := supiRegexp.FindStringSubmatch(ue.Supi)
 	if groups == nil {
-		logger.NasLog.Errorln("supi is not correct")
-		return
+		return fmt.Errorf("derive KAMF: SUPI %q does not match imsi-/supi-", ue.Supi)
 	}
 
 	P0 := []byte(groups[1])
@@ -693,18 +694,17 @@ func (ue *AmfUe) DerivateKamf() {
 
 	KseafDecode, err := hex.DecodeString(ue.Kseaf)
 	if err != nil {
-		logger.CtxLog.Error(err)
-		return
+		return fmt.Errorf("derive KAMF: decode Kseaf: %w", err)
 	}
 	KamfBytes, err := ueauth.GetKDFValue(KseafDecode, ueauth.FC_FOR_KAMF_DERIVATION, P0, L0, P1, L1)
 	if err != nil {
-		logger.CtxLog.Error(err)
-		return
+		return fmt.Errorf("derive KAMF: KDF: %w", err)
 	}
 	ue.Kamf = hex.EncodeToString(KamfBytes)
 	// TS 24.501 5.4.1.3.1: a new KAMF belongs to a partial native 5G NAS security context, which only a
 	// security mode control procedure takes into use, even when the UE has a valid one already
 	ue.SecurityContextAvailable = false
+	return nil
 }
 
 // Algorithm key Derivation function defined in TS 33.501 Annex A.9

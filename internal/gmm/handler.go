@@ -2595,7 +2595,12 @@ func HandleAuthenticationResponse(ue *context.AmfUe, accessType models.AccessTyp
 			ue.UnauthenticatedSupi = false
 			ue.Kseaf = response.Kseaf
 			ue.Supi = response.Supi
-			ue.DerivateKamf()
+			// A failed derivation leaves the UE with a stale or empty KAMF, so it must not reach the
+			// authenticated state on the strength of the AUSF's SUCCESS alone.
+			if err := ue.DerivateKamf(); err != nil {
+				ue.GmmLog.Errorf("DerivateKamf: %+v", err)
+				return authenticationFailed(ue, accessType, nasMetrics.AUSF_AUTH_ERR)
+			}
 			ue.GmmLog.Debugln("ue.DerivateKamf()", ue.Kamf)
 			return GmmFSM.SendEvent(ue.State[accessType], AuthSuccessEvent, fsm.ArgsType{
 				ArgAmfUe:      ue,
@@ -2633,7 +2638,10 @@ func HandleAuthenticationResponse(ue *context.AmfUe, accessType models.AccessTyp
 			ue.UnauthenticatedSupi = false
 			ue.Kseaf = response.KSeaf
 			ue.Supi = response.Supi
-			ue.DerivateKamf()
+			if err := ue.DerivateKamf(); err != nil {
+				ue.GmmLog.Errorf("DerivateKamf: %+v", err)
+				return authenticationFailed(ue, accessType, nasMetrics.AUSF_AUTH_ERR)
+			}
 			// TODO: select enc/int algorithm based on ue security capability & amf's policy,
 			// then generate KnasEnc, KnasInt
 			return GmmFSM.SendEvent(ue.State[accessType], AuthSuccessEvent, fsm.ArgsType{
