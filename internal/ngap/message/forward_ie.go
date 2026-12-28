@@ -167,11 +167,6 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapIE.MobilityRestrictio
 	}
 
 	if ue.AmPolicyAssociation != nil && ue.AmPolicyAssociation.ServAreaRes != nil {
-		mobilityRestrictionList.ServiceAreaInformation = new(ngapIE.ServiceAreaInformation)
-		serviceAreaInformation := mobilityRestrictionList.ServiceAreaInformation
-
-		plmn := ngapConvert.PlmnIdToNgap(ue.PlmnId)
-		item := ngapIE.ServiceAreaInformationItem{PLMNIdentity: &plmn}
 		var tacList []ngapIE.TAC
 		for _, area := range ue.AmPolicyAssociation.ServAreaRes.Areas {
 			for _, tac := range area.Tacs {
@@ -184,6 +179,15 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapIE.MobilityRestrictio
 				tacList = append(tacList, tacNgap)
 			}
 		}
+		// Both AllowedTACs and NotAllowedTACs require at least one TAC (TS 38.413).
+		if len(tacList) == 0 {
+			return mobilityRestrictionList
+		}
+
+		mobilityRestrictionList.ServiceAreaInformation = new(ngapIE.ServiceAreaInformation)
+		serviceAreaInformation := mobilityRestrictionList.ServiceAreaInformation
+		plmn := ngapConvert.PlmnIdToNgap(ue.PlmnId)
+		item := ngapIE.ServiceAreaInformationItem{PLMNIdentity: &plmn}
 		if ue.AmPolicyAssociation.ServAreaRes.RestrictionType == models.RestrictionType_ALLOWED_AREAS {
 			item.AllowedTACs = new(ngapIE.AllowedTACs)
 			item.AllowedTACs.List = append(item.AllowedTACs.List, tacList...)
