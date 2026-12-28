@@ -111,9 +111,15 @@ func authenticationRequest(ue *context.AmfUe) (*nas_message.AuthReq, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(rand) != ie.AuthParamRANDValueOctets {
+			return nil, fmt.Errorf("invalid RAND length: got %d bytes, want %d", len(rand), ie.AuthParamRANDValueOctets)
+		}
 		autn, err := hex.DecodeString(av5gAka.Autn)
 		if err != nil {
 			return nil, err
+		}
+		if len(autn) != ie.AuthParamAUTNValueOctets {
+			return nil, fmt.Errorf("invalid AUTN length: got %d bytes, want %d", len(autn), ie.AuthParamAUTNValueOctets)
 		}
 		msg.AuthParamRAND5GAuthChlg = &ie.AuthParamRAND{Rand: rand}
 		msg.AuthParamAUTN5GAuthChlg = &ie.AuthParamAUTN{Autn: autn}
