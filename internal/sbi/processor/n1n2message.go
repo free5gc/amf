@@ -437,6 +437,16 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 				gmm_message.SendDLNASTransport(ranUe3gpp,
 					ie.PayloadCntrType_N1SMInfo, n1Msg, requestData.PduSessionId, 0, nil, 0)
 			} else {
+				nasMsg, err := gmm_message.BuildNotification(ue, models.AccessType_NON_3_GPP_ACCESS)
+				if err != nil {
+					logger.GmmLog.Errorf("Build Notification failed : %s", err.Error())
+					problemDetails = &models.ProblemDetails{
+						Status: http.StatusInternalServerError,
+						Cause:  "SYSTEM_FAILURE",
+						Detail: err.Error(),
+					}
+					return nil, "", problemDetails, nil
+				}
 				n1n2MessageTransferRspData.Cause = models.Amf_Comm_N1N2MessageTransferCause_ATTEMPTING_TO_REACH_UE
 				message := context.N1N2Message{
 					Request:     n1n2MessageTransferRequest,
@@ -444,11 +454,6 @@ func (p *Processor) N1N2MessageTransferProcedure(ueContextID string, reqUri stri
 					ResourceUri: locationHeader,
 				}
 				ue.N1N2Message = &message
-				nasMsg, err := gmm_message.BuildNotification(ue, models.AccessType_NON_3_GPP_ACCESS)
-				if err != nil {
-					logger.GmmLog.Errorf("Build Notification failed : %s", err.Error())
-					return n1n2MessageTransferRspData, locationHeader, problemDetails, transferErr
-				}
 				gmm_message.SendNotification(ranUe3gpp, nasMsg)
 			}
 			return n1n2MessageTransferRspData, locationHeader, nil, nil
