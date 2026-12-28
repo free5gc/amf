@@ -1062,9 +1062,12 @@ func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext
 		if ue.AmPolicyAssociation == nil {
 			ue.AmPolicyAssociation = new(models.Pcf_AMPolCtrl_PolicyAssociation)
 		}
+		ue.AmPolicyAssociation.Triggers = nil
+		ue.RequestTriggerLocationChange = false
 		for _, trigger := range ueContext.AmPolicyReqTriggerList {
 			switch trigger {
 			case models.Amf_Comm_PolicyReqTrigger_LOCATION_CHANGE:
+				ue.RequestTriggerLocationChange = true
 				ue.AmPolicyAssociation.Triggers = append(ue.AmPolicyAssociation.Triggers,
 					models.Pcf_AMPolCtrl_RequestTrigger_LOC_CH)
 			case models.Amf_Comm_PolicyReqTrigger_PRA_CHANGE:
