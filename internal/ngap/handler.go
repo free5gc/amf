@@ -291,7 +291,7 @@ func handleUEContextReleaseCompleteMain(ran *context.AmfRan,
 		return
 	}
 	ranUe.ReleasePending = false
-
+	ran.RanUeList.CompareAndDelete(ranUe.RanUeNgapId, ranUe)
 	if userLocationInformation != nil {
 		ranUe.UpdateLocation(userLocationInformation)
 	}
