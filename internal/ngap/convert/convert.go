@@ -201,6 +201,8 @@ func RATRestrictionInformationToNgap(value models.RatType) ie.RATRestrictionInfo
 		result.Value.Bytes = []byte{0x80}
 	case models.RatType_NR:
 		result.Value.Bytes = []byte{0x40}
+	case models.RatType_NR_U:
+		result.Value.Bytes = []byte{0x20}
 	}
 	return result
 }
