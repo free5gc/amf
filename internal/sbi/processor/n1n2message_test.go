@@ -2,12 +2,18 @@ package processor
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/amf/internal/context"
+	"github.com/free5gc/amf/internal/gmm"
 	"github.com/free5gc/amf/internal/logger"
+	"github.com/free5gc/nas/ie"
+	nas_message "github.com/free5gc/nas/message"
 	"github.com/free5gc/openapi/mediatype/multipart"
 	"github.com/free5gc/openapi/models"
 )
@@ -96,4 +102,128 @@ func TestN1N2MessageTransferProcedureAttachedRanUe(t *testing.T) {
 	require.Nil(t, transferErr)
 	require.NotNil(t, rsp)
 	require.Equal(t, models.Amf_Comm_N1N2MessageTransferCause_N1_N2_TRANSFER_INITIATED, rsp.Cause)
+}
+
+func newSubscriptionTestUe(t *testing.T) *context.AmfUe {
+	t.Helper()
+
+	amfSelf := context.GetSelf()
+	previousGuamiList := amfSelf.ServedGuamiList
+	amfSelf.ServedGuamiList = []models.Guami{{
+		PlmnId: &models.PlmnIdNid{Mcc: "208", Mnc: "93"},
+		AmfId:  "cafe00",
+	}}
+	ue := amfSelf.NewAmfUe("imsi-208930000001343")
+	t.Cleanup(func() {
+		ue.Remove()
+		amfSelf.ServedGuamiList = previousGuamiList
+	})
+	return ue
+}
+
+func subscribeN1Message(t *testing.T, p *Processor, ue *context.AmfUe, callbackUri string) string {
+	t.Helper()
+
+	created, problemDetails := p.N1N2MessageSubscribeProcedure(ue.Supi,
+		models.Amf_Comm_UeN1N2InfoSubscriptionCreateData{
+			N1MessageClass:      models.Amf_Comm_N1MessageClass_UPDP,
+			N1NotifyCallbackUri: callbackUri,
+		})
+	require.Nil(t, problemDetails)
+	require.NotNil(t, created)
+	return created.N1n2NotifySubscriptionId
+}
+
+// subscriptionCallbackUris returns the callback URIs of the subscriptions stored in the UE context.
+func subscriptionCallbackUris(ue *context.AmfUe) []string {
+	uris := []string{}
+	ue.N1N2MessageSubscription.Range(func(_, value any) bool {
+		uris = append(uris, value.(models.Amf_Comm_UeN1N2InfoSubscriptionCreateData).N1NotifyCallbackUri)
+		return true
+	})
+	return uris
+}
+
+func TestN1N2MessageUnSubscribeProcedure(t *testing.T) {
+	const firstUri, secondUri = "http://pcf.example/first", "http://pcf.example/second"
+
+	ue := newSubscriptionTestUe(t)
+	p := &Processor{}
+	firstID := subscribeN1Message(t, p, ue, firstUri)
+	subscribeN1Message(t, p, ue, secondUri)
+
+	require.Nil(t, p.N1N2MessageUnSubscribeProcedure(ue.Supi, firstID))
+	require.Equal(t, []string{secondUri}, subscriptionCallbackUris(ue))
+
+	for _, tc := range []struct {
+		name           string
+		subscriptionID string
+	}{
+		{"already removed", firstID},
+		{"unknown", "999"},
+		{"not a number", "abc"},
+		{"out of range", "99999999999999999999"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problemDetails := p.N1N2MessageUnSubscribeProcedure(ue.Supi, tc.subscriptionID)
+
+			require.NotNil(t, problemDetails)
+			require.Equal(t, int32(http.StatusNotFound), problemDetails.Status)
+			require.Equal(t, "SUBSCRIPTION_NOT_FOUND", problemDetails.Cause)
+			require.Equal(t, []string{secondUri}, subscriptionCallbackUris(ue))
+		})
+	}
+}
+
+func TestN1N2MessageUnSubscribeProcedureUeNotFound(t *testing.T) {
+	problemDetails := (&Processor{}).N1N2MessageUnSubscribeProcedure("imsi-208930000009999", "1")
+
+	require.NotNil(t, problemDetails)
+	require.Equal(t, int32(http.StatusNotFound), problemDetails.Status)
+	require.Equal(t, "CONTEXT_NOT_FOUND", problemDetails.Cause)
+}
+
+// The UE policy container is only forwarded to the callback URI while the subscription exists.
+func TestHandleN1N2MessageUnSubscribeRequest(t *testing.T) {
+	var notifications atomic.Int32
+	callbackServer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		notifications.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	// The notification client uses HTTP/2 without TLS.
+	callbackServer.Config.Protocols = new(http.Protocols)
+	callbackServer.Config.Protocols.SetUnencryptedHTTP2(true)
+	callbackServer.Start()
+	defer callbackServer.Close()
+
+	ue := newSubscriptionTestUe(t)
+	p := &Processor{}
+	subscriptionID := subscribeN1Message(t, p, ue, callbackServer.URL)
+
+	router := gin.New()
+	router.DELETE("/ue-contexts/:ueContextId/n1-n2-messages/subscriptions/:subscriptionId",
+		p.HandleN1N2MessageUnSubscribeRequest)
+	unsubscribe := func() *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodDelete,
+			"/ue-contexts/"+ue.Supi+"/n1-n2-messages/subscriptions/"+subscriptionID, nil))
+		return recorder
+	}
+	sendUePolicyContainer := func() {
+		require.NoError(t, gmm.HandleULNASTransport(ue, models.AccessType_3_GPP_ACCESS, &nas_message.ULNASTransport{
+			PayloadCntrType: &ie.PayloadCntrType{Value: ie.PayloadCntrType_UEPolicy},
+			PayloadCntr:     &ie.PayloadCntr{Contents: []byte{0x01, 0x02}},
+		}))
+	}
+
+	sendUePolicyContainer()
+	require.Equal(t, int32(1), notifications.Load())
+
+	require.Equal(t, http.StatusNoContent, unsubscribe().Code)
+	sendUePolicyContainer()
+	require.Equal(t, int32(1), notifications.Load())
+
+	recorder := unsubscribe()
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "SUBSCRIPTION_NOT_FOUND")
 }

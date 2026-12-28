@@ -619,6 +619,18 @@ func (p *Processor) N1N2MessageUnSubscribeProcedure(ueContextID string, subscrip
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
 
-	ue.N1N2MessageSubscription.Delete(subscriptionID)
+	// Subscriptions are keyed by the int64 ID allocated in N1N2MessageSubscribeProcedure.
+	id, err := strconv.ParseInt(subscriptionID, 10, 64)
+	if err == nil {
+		_, ok = ue.N1N2MessageSubscription.LoadAndDelete(id)
+	}
+	if err != nil || !ok {
+		// TS 29.518 Table 6.1.3.4.3.1-3: 404 SUBSCRIPTION_NOT_FOUND if the subscription cannot be found
+		logger.CommLog.Warnf("N1N2 message subscription[%s] not found", subscriptionID)
+		return &models.ProblemDetails{
+			Status: http.StatusNotFound,
+			Cause:  "SUBSCRIPTION_NOT_FOUND",
+		}
+	}
 	return nil
 }
