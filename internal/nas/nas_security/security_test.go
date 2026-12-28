@@ -1,9 +1,11 @@
 package nas_security
 
 import (
+	"encoding/hex"
 	"testing"
 
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/free5gc/amf/internal/context"
@@ -36,6 +38,59 @@ func TestEncodeNewSecurityContextKeepsCounts(t *testing.T) {
 	require.Equal(t, uint8(10), header.SequenceNumber)
 	require.Equal(t, uint32(3<<8|9), ue.ULCount.Get())
 	require.Equal(t, uint32(4<<8|11), ue.DLCount.Get())
+}
+
+func TestDecodeUplinkTransportRequiresSecureExchange(t *testing.T) {
+	const accessType = models.AccessType_3_GPP_ACCESS
+	// The body is from #1734's PCAP; its original MAC cannot be checked without the capture's keys.
+	body, err := hex.DecodeString("7e00670100062e0103d159241201")
+	require.NoError(t, err)
+	msg, err := message.Parse(body, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		state   fsm.StateType
+		initial bool
+		accept  bool
+	}{
+		{"initial registered connection", context.Registered, true, false},
+		{"established registered connection", context.Registered, false, true},
+		{"authentication in progress", context.Authentication, false, false},
+		{"security mode in progress", context.SecurityMode, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ue := newSecurityTestUE()
+			ue.SecurityContextAvailable = true
+			ue.State = map[models.AccessType]*fsm.State{accessType: fsm.NewState(tc.state)}
+			sender := message.NewSecCtx(message.UESide, message.Bearer3GPP,
+				ie.AlgCiphering(ue.CipheringAlg), ie.AlgIntegrity(ue.IntegrityAlg),
+				ue.KnasEnc[:], ue.KnasInt[:])
+			sender.UplinkCount.Set(0, 3)
+			payload, err := message.Marshal(msg, sender, message.SecHdrTypeIntegrityProtectedAndCiphered)
+			require.NoError(t, err)
+
+			storedCount := ue.ULCount
+			verified, verifyErr := VerifyIntegrity(ue, accessType, payload, tc.initial)
+			require.Equal(t, storedCount, ue.ULCount, "pre-binding verification must not change the stored COUNT")
+			decoded, protected, decodeErr := Decode(ue, accessType, payload, tc.initial)
+			t.Logf("initial=%t state=%s mac_verified=%t verify=%v decode=%v protected=%t uplink_count=%d",
+				tc.initial, tc.state, verified, verifyErr, decodeErr, protected, ue.ULCount.Get())
+			if tc.accept {
+				require.NoError(t, verifyErr)
+				require.True(t, verified)
+				require.NoError(t, decodeErr)
+				require.True(t, protected)
+				require.IsType(t, msg, decoded)
+				require.Equal(t, uint32(3), ue.ULCount.Get())
+			} else {
+				assert.Error(t, verifyErr)
+				assert.Error(t, decodeErr)
+				assert.Nil(t, decoded)
+				assert.False(t, protected)
+			}
+		})
+	}
 }
 
 func TestDecodeIntegrityProtectedServiceRequest(t *testing.T) {
