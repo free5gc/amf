@@ -60,6 +60,9 @@ func (s *nausfService) SendUEAuthenticationAuthenticateRequest(ue *amf_context.A
 
 	var authInfo models.Ausf_UEAU_AuthenticationInfo
 	authInfo.SupiOrSuci = ue.GetSuci()
+	if authInfo.SupiOrSuci == "" {
+		authInfo.SupiOrSuci = ue.Supi
+	}
 	if mnc, err := strconv.Atoi(servedGuami.PlmnId.Mnc); err != nil {
 		return nil, nil, err
 	} else {
