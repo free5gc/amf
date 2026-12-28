@@ -191,9 +191,7 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 		ue.AmPolicyAssociation.ServAreaRes = policyUpdate.ServAreaRes
 	}
 
-	if policyUpdate.Rfsp != 0 {
-		ue.AmPolicyAssociation.Rfsp = policyUpdate.Rfsp
-	}
+	updateRFSP(ue, policyUpdate.Rfsp)
 
 	if ue != nil {
 		// use go routine to write response first to ensure the order of the procedure
@@ -239,6 +237,18 @@ func (p *Processor) AmPolicyControlUpdateNotifyUpdateProcedure(polAssoID string,
 		}()
 	}
 	return nil
+}
+
+// updateRFSP runs with the UE lock held. For idle UEs, Initial Context Setup
+// carries the stored RFSP when the RAN context is established (TS 23.501 5.3.4.3).
+func updateRFSP(ue *context.AmfUe, rfsp int32) {
+	if rfsp == 0 || rfsp == ue.AmPolicyAssociation.Rfsp {
+		return
+	}
+	ue.AmPolicyAssociation.Rfsp = rfsp
+	if ue.CmConnect(models.AccessType_3_GPP_ACCESS) {
+		ngap_message.SendUEContextModificationRequest(ue, models.AccessType_3_GPP_ACCESS, nil, nil, nil, nil, nil)
+	}
 }
 
 // TS 29.507 4.2.4.3
