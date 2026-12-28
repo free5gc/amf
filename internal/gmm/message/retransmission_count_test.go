@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -15,6 +16,7 @@ import (
 	"github.com/free5gc/amf/pkg/factory"
 	"github.com/free5gc/nas/ie"
 	nas_message "github.com/free5gc/nas/message"
+	ngapType "github.com/free5gc/ngap/ie"
 	ngapMessage "github.com/free5gc/ngap/message"
 	"github.com/free5gc/openapi/models"
 )
@@ -91,6 +93,71 @@ func newRetransmissionTestUe(t *testing.T, securityContext bool) (*context.AmfUe
 	ranUe.Tai = tai
 	ue.AttachRanUe(ranUe)
 	return ue, conn
+}
+
+func TestAuthenticationTimeoutReleasesN2(t *testing.T) {
+	for _, released := range []bool{false, true} {
+		name := "connected N2"
+		if released {
+			name = "already released N2"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				amfSelf := context.GetSelf()
+				prevGuami, prevTai, prevCfg := amfSelf.ServedGuamiList, amfSelf.SupportTaiLists, amfSelf.T3560Cfg
+				prevFactory := factory.AmfConfig
+				defer func() {
+					amfSelf.ServedGuamiList, amfSelf.SupportTaiLists, amfSelf.T3560Cfg = prevGuami, prevTai, prevCfg
+					factory.AmfConfig = prevFactory
+				}()
+				amfSelf.T3560Cfg = factory.TimerValue{
+					Enable: true, ExpireTime: 10 * time.Millisecond, MaxRetryTimes: 4,
+				}
+				ue, conn := newRetransmissionTestUe(t, false)
+				ue.State[models.AccessType_3_GPP_ACCESS].Set(context.Authentication)
+				ranUe := ue.GetRanUe(models.AccessType_3_GPP_ACCESS)
+				SendAuthenticationRequest(ranUe)
+				if released {
+					require.NoError(t, ranUe.Remove())
+				}
+				time.Sleep(5 * amfSelf.T3560Cfg.ExpireTime)
+				synctest.Wait()
+
+				_, found := amfSelf.AmfUeFindBySupi(ue.Supi)
+				require.False(t, found, "authentication exhaustion must still remove local UE context")
+				var authenticationRequests, releases int
+				for len(conn.sent) != 0 {
+					frame := <-conn.sent
+					decoded, err := ngapMessage.Parse(frame)
+					require.NoError(t, err)
+					switch msg := decoded.(type) {
+					case *ngapMessage.DownlinkNASTransport:
+						nasMsg, err := nas_message.Parse(msg.NASPDU.Value, nil)
+						require.NoError(t, err)
+						require.IsType(t, &nas_message.AuthReq{}, nasMsg)
+						authenticationRequests++
+					case *ngapMessage.UEContextReleaseCommand:
+						releases++
+						require.Equal(t, &ngapType.CauseNas{
+							Value: ngapType.CauseNasPresentAuthenticationFailure,
+						}, msg.Cause.Choice)
+						t.Logf("UEContextReleaseCommand=%x", frame)
+					default:
+						t.Fatalf("unexpected NGAP message %T", decoded)
+					}
+				}
+				t.Logf("fifth_expiry: authentication_requests=%d release_commands=%d local_context=%t",
+					authenticationRequests, releases, found)
+				if released {
+					require.Equal(t, 1, authenticationRequests)
+					require.Zero(t, releases, "do not send to an already released connection")
+				} else {
+					require.Equal(t, 5, authenticationRequests, "one initial request and four retransmissions")
+					require.Equal(t, 1, releases, "authentication timeout must release the gNB/UE connection")
+				}
+			})
+		})
+	}
 }
 
 // TS 24.501 4.4.3.1: "After each new or retransmitted outbound SECURITY PROTECTED 5GS NAS MESSAGE

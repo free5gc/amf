@@ -251,6 +251,10 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 
 			amfUe.GmmLog.Warnf("T3560 Expires %d times, abort authentication procedure & ongoing 5GMM procedure",
 				cfg.MaxRetryTimes)
+			if !n2Released(ue) {
+				ngap_message.SendUEContextReleaseCommand(ue, context.UeContextReleaseUeContext,
+					ngap_message.CauseChoiceNas, ngapType.CauseNasPresentAuthenticationFailure)
+			}
 			gmm_common.RemoveAmfUe(amfUe, false)
 		})
 	}
