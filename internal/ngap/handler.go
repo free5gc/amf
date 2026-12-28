@@ -1318,6 +1318,11 @@ func handleUEContextReleaseRequestMain(ran *context.AmfRan,
 			ranUe.Log.Warn("UE context release requested during handover preparation: cancel the handover")
 			cancelHandoverPreparation(amfUe, targetUe, ran.AnType)
 		}
+		state := amfUe.State[ran.AnType]
+		if state != nil && state.Is(context.ContextSetup) && amfUe.HasT3550() {
+			// A pending Registration Accept is not undone by this lower-layer release.
+			state.Set(context.Registered)
+		}
 		gmm_common.StopAll5GSMMTimers(amfUe)
 		causeAll := context.CauseAll{
 			NgapCause: &models.NgApCause{
@@ -1325,7 +1330,6 @@ func handleUEContextReleaseRequestMain(ran *context.AmfRan,
 				Value: int32(causeValue),
 			},
 		}
-		state := amfUe.State[ran.AnType]
 		if state == nil {
 			ranUe.Log.Warnf("UE state is nil (accessType=%q); treat as Non GMM-Registered", ran.AnType)
 		} else if state.Is(context.Registered) {
