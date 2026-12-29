@@ -31,11 +31,15 @@ func TestBuildCreateSmContextRequestSatelliteBackhaulCategory(t *testing.T) {
 		ran  *amf_context.AmfRan
 		want models.SatelliteBackhaulCategory
 	}{
-		{"gNB with a configured category", &amf_context.AmfRan{RanId: &models.GlobalRanNodeId{
-			PlmnId: plmn, GNbId: &models.GNbId{BitLength: 24, GNBValue: "000102"}}},
-			models.SatelliteBackhaulCategory_GEO},
+		{
+			"gNB with a configured category", &amf_context.AmfRan{RanId: &models.GlobalRanNodeId{
+				PlmnId: plmn, GNbId: &models.GNbId{BitLength: 24, GNBValue: "000102"},
+			}},
+			models.SatelliteBackhaulCategory_GEO,
+		},
 		{"gNB without a configured category", &amf_context.AmfRan{RanId: &models.GlobalRanNodeId{
-			PlmnId: plmn, GNbId: &models.GNbId{BitLength: 24, GNBValue: "ffffff"}}}, ""},
+			PlmnId: plmn, GNbId: &models.GNbId{BitLength: 24, GNBValue: "ffffff"},
+		}}, ""},
 		{"RAN node without an ID", &amf_context.AmfRan{}, ""},
 		{"no RAN", nil, ""},
 	}

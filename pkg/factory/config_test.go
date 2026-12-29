@@ -194,25 +194,41 @@ func TestSatelliteBackhaul_validate(t *testing.T) {
 		item    SatelliteBackhaul
 		wantErr bool
 	}{
-		{"valid GEO", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
-			GnbIds: []string{"000102", "abcdef12"}}, false},
-		{"valid OTHER_SAT", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_OTHER_SAT, PlmnId: plmn,
-			GnbIds: []string{"ABCDEF"}}, false},
-		{"non-satellite is not configurable", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_NON_SATELLITE,
-			PlmnId: plmn, GnbIds: []string{"000102"}}, true},
+		{"valid GEO", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"000102", "abcdef12"},
+		}, false},
+		{"valid OTHER_SAT", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_OTHER_SAT, PlmnId: plmn,
+			GnbIds: []string{"ABCDEF"},
+		}, false},
+		{"non-satellite is not configurable", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_NON_SATELLITE,
+			PlmnId:   plmn, GnbIds: []string{"000102"},
+		}, true},
 		{"unknown category", SatelliteBackhaul{Category: "GSO", PlmnId: plmn, GnbIds: []string{"000102"}}, true},
 		{"missing category", SatelliteBackhaul{PlmnId: plmn, GnbIds: []string{"000102"}}, true},
-		{"missing plmn", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_LEO,
-			GnbIds: []string{"000102"}}, true},
+		{"missing plmn", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_LEO,
+			GnbIds:   []string{"000102"},
+		}, true},
 		{"missing gnb ids", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_LEO, PlmnId: plmn}, true},
-		{"bad mcc", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_MEO,
-			PlmnId: &models.PlmnId{Mcc: "20", Mnc: "93"}, GnbIds: []string{"000102"}}, true},
-		{"bad mnc", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_MEO,
-			PlmnId: &models.PlmnId{Mcc: "208", Mnc: "9"}, GnbIds: []string{"000102"}}, true},
-		{"gnb id too short", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
-			GnbIds: []string{"0001"}}, true},
-		{"gnb id not hex", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
-			GnbIds: []string{"00010g"}}, true},
+		{"bad mcc", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_MEO,
+			PlmnId:   &models.PlmnId{Mcc: "20", Mnc: "93"}, GnbIds: []string{"000102"},
+		}, true},
+		{"bad mnc", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_MEO,
+			PlmnId:   &models.PlmnId{Mcc: "208", Mnc: "9"}, GnbIds: []string{"000102"},
+		}, true},
+		{"gnb id too short", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"0001"},
+		}, true},
+		{"gnb id not hex", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"00010g"},
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
