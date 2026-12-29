@@ -138,6 +138,8 @@ type AmfUe struct {
 	// AM policy associations of replaced registrations that the AMF failed to delete while the PCF may still
 	// have them; the AMF deletes them again when it deletes the current association.
 	ReplacedAmPolicyAssociations []AmPolicyAssociationRef
+	UePolicyAssociationId        string
+	UePolicy                     []byte // TS 24.526/24.501 Annex D encoded UE Policy container, pending DL delivery
 	/* UeContextForHandover */
 	HandoverNotifyUri string
 	/* N1N2Message */
@@ -965,6 +967,11 @@ func (ue *AmfUe) SetAsideAmPolicyAssociation() {
 		PolicyAssociationId: ue.PolicyAssociationId,
 	})
 	ue.RemoveAmPolicyAssociation()
+}
+
+func (ue *AmfUe) RemoveUePolicyAssociation() {
+	ue.UePolicyAssociationId = ""
+	ue.UePolicy = nil
 }
 
 func (ue *AmfUe) CopyDataFromUeContextModel(ueContext *models.Amf_Comm_UeContext) {

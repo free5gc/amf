@@ -9,6 +9,7 @@ import (
 	Nnrf_NFManagement "github.com/free5gc/openapi/nrf/NFMgmt"
 	Nnssf_NSSelection "github.com/free5gc/openapi/nssf/NSSel"
 	Npcf_AMPolicy "github.com/free5gc/openapi/pcf/AMPolCtrl"
+	Npcf_UEPolicy "github.com/free5gc/openapi/pcf/UEPolCtrl"
 	Nsmf_PDUSession "github.com/free5gc/openapi/smf/PDUSess"
 	Nudm_SubscriberDataManagement "github.com/free5gc/openapi/udm/SDM"
 	Nudm_UEContextManagement "github.com/free5gc/openapi/udm/UECM"
@@ -66,6 +67,7 @@ func NewConsumer(amf ConsumerAmf) (*Consumer, error) {
 	c.npcfService = &npcfService{
 		consumer:        c,
 		AMPolicyClients: make(map[string]*Npcf_AMPolicy.APIClient),
+		UEPolicyClients: make(map[string]*Npcf_UEPolicy.APIClient),
 	}
 
 	c.nssfService = &nssfService{

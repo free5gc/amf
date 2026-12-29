@@ -284,6 +284,15 @@ func (s *Server) DeregistrationNotificationProcedure(
 		}
 	}
 
+	if ue.UePolicyAssociationId != "" {
+		problemDetailsUEPolicyControlDelete, errUEPolicyControlDelete := s.Consumer().UEPolicyControlDelete(ue)
+		if problemDetailsUEPolicyControlDelete != nil {
+			logger.GmmLog.Errorf("Delete UE policy Failed Problem[%+v]", problemDetailsUEPolicyControlDelete)
+		} else if errUEPolicyControlDelete != nil {
+			logger.GmmLog.Errorf("Delete UE policy Error[%+v]", errUEPolicyControlDelete)
+		}
+	}
+
 	// The old AMF should clean the UE context
 	// TODO: (R16) Only remove the target access UE context
 	ue.Remove()
