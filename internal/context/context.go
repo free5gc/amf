@@ -107,6 +107,8 @@ type AMFContextEventSubscription struct {
 	UeSupiList        []string
 	Expiry            *time.Time
 	EventSubscription models.Amf_EvtExpos_AmfEventSubscription
+	// OwnerNfId is the NF instance the creating access token was issued to; empty when OAuth2 is off.
+	OwnerNfId string
 }
 
 type SecurityAlgorithm struct {

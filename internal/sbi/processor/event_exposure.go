@@ -10,6 +10,8 @@ import (
 
 	"github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/internal/logger"
+	callback "github.com/free5gc/amf/internal/sbi/processor/notifier"
+	"github.com/free5gc/amf/internal/util"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/metrics/sbi"
 )
@@ -17,7 +19,15 @@ import (
 func (p *Processor) HandleCreateAMFEventSubscription(c *gin.Context,
 	createEventSubscription models.Amf_EvtExpos_AmfCreateEventSubscription,
 ) {
-	createdEventSubscription, problemDetails := p.CreateAMFEventSubscriptionProcedure(createEventSubscription)
+	owner, enforced := util.AuthenticatedNfId(c)
+	if enforced {
+		subscription := createEventSubscription.Subscription
+		if owner == "" || subscription == nil || subscription.NfId != owner {
+			p.writeForbidden(c, "nfId does not match the authenticated NF instance")
+			return
+		}
+	}
+	createdEventSubscription, problemDetails := p.createAMFEventSubscription(createEventSubscription, owner)
 	if createdEventSubscription != nil {
 		c.JSON(http.StatusCreated, createdEventSubscription)
 	} else if problemDetails != nil {
@@ -39,6 +49,15 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 ) (
 	*models.Amf_EvtExpos_AmfCreatedEventSubscription, *models.ProblemDetails,
 ) {
+	return p.createAMFEventSubscription(createEventSubscription, "")
+}
+
+func (p *Processor) createAMFEventSubscription(
+	createEventSubscription models.Amf_EvtExpos_AmfCreateEventSubscription,
+	ownerNfId string,
+) (
+	*models.Amf_EvtExpos_AmfCreatedEventSubscription, *models.ProblemDetails,
+) {
 	amfSelf := context.GetSelf()
 
 	createdEventSubscription := &models.Amf_EvtExpos_AmfCreatedEventSubscription{}
@@ -50,7 +69,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		}
 		return nil, problemDetails
 	}
-	contextEventSubscription := &context.AMFContextEventSubscription{}
+	contextEventSubscription := &context.AMFContextEventSubscription{OwnerNfId: ownerNfId}
 	contextEventSubscription.EventSubscription = *subscription
 	var isImmediate bool
 	var immediateFlags []bool
@@ -121,6 +140,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			ue.Lock.Lock()
 			ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
 			*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
+			callback.StartPeriodicReporting(ue, newSubscriptionID, ue.EventSubscriptionsInfo[newSubscriptionID])
 			contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
 			ue.Lock.Unlock()
 			return true
@@ -134,6 +154,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			if ue.GroupID == subscription.GroupId {
 				ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
 				*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
+				callback.StartPeriodicReporting(ue, newSubscriptionID, ue.EventSubscriptionsInfo[newSubscriptionID])
 				contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
 			}
 			ue.Lock.Unlock()
@@ -150,6 +171,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			ue.Lock.Lock()
 			ue.EventSubscriptionsInfo[newSubscriptionID] = new(context.AmfUeEventSubscription)
 			*ue.EventSubscriptionsInfo[newSubscriptionID] = ueEventSubscription
+			callback.StartPeriodicReporting(ue, newSubscriptionID, ue.EventSubscriptionsInfo[newSubscriptionID])
 			contextEventSubscription.UeSupiList = append(contextEventSubscription.UeSupiList, ue.Supi)
 			ue.Lock.Unlock()
 			singleUe = ue
@@ -175,11 +197,11 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			defer ue.Lock.Unlock()
 
 			if isImmediate {
-				p.subReports(ue, newSubscriptionID)
+				callback.SubReports(ue, newSubscriptionID)
 			}
 			for i, flag := range immediateFlags {
 				if flag {
-					report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+					report, ok := callback.NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
 					if ok {
 						reportlist = append(reportlist, report)
 					}
@@ -187,6 +209,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 			}
 			// delete subscription
 			if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+				callback.StopPeriodicReportingLocked(ue, newSubscriptionID)
 				delete(ue.EventSubscriptionsInfo, newSubscriptionID)
 			}
 			return true
@@ -199,11 +222,11 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 
 			if ue.GroupID == subscription.GroupId {
 				if isImmediate {
-					p.subReports(ue, newSubscriptionID)
+					callback.SubReports(ue, newSubscriptionID)
 				}
 				for i, flag := range immediateFlags {
 					if flag {
-						report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+						report, ok := callback.NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
 						if ok {
 							reportlist = append(reportlist, report)
 						}
@@ -211,6 +234,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 				}
 				// delete subscription
 				if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+					callback.StopPeriodicReportingLocked(ue, newSubscriptionID)
 					delete(ue.EventSubscriptionsInfo, newSubscriptionID)
 				}
 			}
@@ -222,11 +246,11 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		defer ue.Lock.Unlock()
 
 		if isImmediate {
-			p.subReports(ue, newSubscriptionID)
+			callback.SubReports(ue, newSubscriptionID)
 		}
 		for i, flag := range immediateFlags {
 			if flag {
-				report, ok := p.newAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
+				report, ok := callback.NewAmfEventReport(ue, subscription.EventList[i].Type, newSubscriptionID)
 				if ok {
 					reportlist = append(reportlist, report)
 				}
@@ -234,6 +258,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		}
 		// delete subscription
 		if reportlistLen := len(reportlist); reportlistLen > 0 && (!reportlist[reportlistLen-1].State.Active) {
+			callback.StopPeriodicReportingLocked(ue, newSubscriptionID)
 			delete(ue.EventSubscriptionsInfo, newSubscriptionID)
 		}
 	}
@@ -252,6 +277,9 @@ func (p *Processor) HandleDeleteAMFEventSubscription(c *gin.Context) {
 	logger.EeLog.Infoln("Handle Delete AMF Event Subscription")
 
 	subscriptionID := c.Param("subscriptionId")
+	if !p.authorizeSubscriptionOwner(c, subscriptionID) {
+		return
+	}
 
 	problemDetails := p.DeleteAMFEventSubscriptionProcedure(subscriptionID)
 	if problemDetails != nil {
@@ -279,6 +307,7 @@ func (p *Processor) DeleteAMFEventSubscriptionProcedure(subscriptionID string) *
 	for _, supi := range subscription.UeSupiList {
 		if ue, okAmfUeFindBySupi := amfSelf.AmfUeFindBySupi(supi); okAmfUeFindBySupi {
 			ue.Lock.Lock()
+			callback.StopPeriodicReportingLocked(ue, subscriptionID)
 			delete(ue.EventSubscriptionsInfo, subscriptionID)
 			ue.Lock.Unlock()
 		}
@@ -293,6 +322,9 @@ func (p *Processor) HandleModifyAMFEventSubscription(c *gin.Context,
 	logger.EeLog.Infoln("Handle Modify AMF Event Subscription")
 
 	subscriptionID := c.Param("subscriptionId")
+	if !p.authorizeSubscriptionOwner(c, subscriptionID) {
+		return
+	}
 
 	updatedEventSubscription, problemDetails := p.
 		ModifyAMFEventSubscriptionProcedure(subscriptionID, modifySubscriptionRequest)
@@ -329,6 +361,22 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 
 	if len(modifySubscriptionRequest.AmfUpdateEventOptions) != 0 {
 		contextSubscription.Expiry = modifySubscriptionRequest.AmfUpdateEventOptions[0].Value
+		for _, supi := range contextSubscription.UeSupiList {
+			ue, ueFound := amfSelf.AmfUeFindBySupi(supi)
+			if !ueFound {
+				continue
+			}
+			ue.Lock.Lock()
+			if info := ue.EventSubscriptionsInfo[subscriptionID]; info != nil && info.EventSubscription != nil &&
+				info.EventSubscription.Options != nil {
+				updated := *info.EventSubscription
+				options := *updated.Options
+				options.Expiry = contextSubscription.Expiry
+				updated.Options = &options
+				info.EventSubscription = &updated
+			}
+			ue.Lock.Unlock()
+		}
 	} else if len(modifySubscriptionRequest.AmfUpdateEventSubscriptions) != 0 {
 		subscription := &contextSubscription.EventSubscription
 		if !contextSubscription.IsAnyUe && !contextSubscription.IsGroupUe {
@@ -448,108 +496,34 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 	return updatedEventSubscription, nil
 }
 
-func (p *Processor) subReports(ue *context.AmfUe, subscriptionId string) {
-	ueSubscription, ok := ue.EventSubscriptionsInfo[subscriptionId]
-	if !ok || ueSubscription == nil {
-		return
+// Report building, PERIODIC/CONTINUOUS scheduling, and outbound delivery for
+// Namf_EventExposure live in internal/sbi/processor/notifier, since the
+// CONTINUOUS path (FireContinuousEventReport) is invoked from the GMM state
+// machine, which cannot import this package without an import cycle
+// (gmm -> processor -> nas -> gmm). See notifier/event_exposure_report.go.
+
+// authorizeSubscriptionOwner rejects a request that is not from the NF instance that created the
+// subscription. An unknown subscription is passed through so the procedure answers 404.
+func (p *Processor) authorizeSubscriptionOwner(c *gin.Context, subscriptionID string) bool {
+	caller, enforced := util.AuthenticatedNfId(c)
+	if !enforced {
+		return true
 	}
-	remainReport := ueSubscription.RemainReports
-	if remainReport == nil {
-		return
+	subscription, ok := context.GetSelf().FindEventSubscription(subscriptionID)
+	if !ok || (caller != "" && subscription.OwnerNfId == caller) {
+		return true
 	}
-	*remainReport--
+	p.writeForbidden(c, "the subscription belongs to another NF instance")
+	return false
 }
 
-// DO NOT handle AmfEventType_PRESENCE_IN_AOI_REPORT and AmfEventType_UES_IN_AREA_REPORT(about area)
-func (p *Processor) newAmfEventReport(
-	ue *context.AmfUe,
-	amfEventType models.Amf_EvtExpos_AmfEventType,
-	subscriptionId string,
-) (
-	report models.Amf_EvtExpos_AmfEventReport, ok bool,
-) {
-	ueSubscription, ok := ue.EventSubscriptionsInfo[subscriptionId]
-	if !ok {
-		return report, ok
+func (p *Processor) writeForbidden(c *gin.Context, detail string) {
+	problemDetails := &models.ProblemDetails{
+		Title:  "Forbidden",
+		Status: http.StatusForbidden,
+		Detail: detail,
+		Cause:  "MODIFICATION_NOT_ALLOWED",
 	}
-
-	report.AnyUe = ueSubscription.AnyUe
-	report.Supi = ue.Supi
-	report.Type = amfEventType
-	report.TimeStamp = &ueSubscription.Timestamp
-	report.State = new(models.Amf_EvtExpos_AmfEventState)
-	mode := ueSubscription.EventSubscription.Options
-	switch {
-	case mode == nil:
-		report.State.Active = true
-	case mode.Trigger == models.Amf_EvtExpos_AmfEventTrigger_ONE_TIME:
-		report.State.Active = false
-	case mode.Trigger == models.Amf_EvtExpos_AmfEventTrigger_PERIODIC:
-		report.State.Active = p.getDuration(mode.Expiry, &report.State.RemainDuration)
-	case mode.Trigger == models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS:
-		if ueSubscription.RemainReports == nil {
-			logger.EeLog.Errorf("RemainReports is nil for CONTINUOUS subscription[%s]", subscriptionId)
-			report.State.Active = false
-		} else if *ueSubscription.RemainReports <= 0 {
-			report.State.Active = false
-		} else {
-			report.State.Active = p.getDuration(mode.Expiry, &report.State.RemainDuration)
-			if report.State.Active {
-				report.State.RemainReports = *ueSubscription.RemainReports
-			}
-		}
-	default:
-		report.State.Active = false
-	}
-
-	switch amfEventType {
-	case models.Amf_EvtExpos_AmfEventType_LOCATION_REPORT:
-		report.Location = &ue.Location
-	// case models.Amf_EvtExpos_AmfEventType_PRESENCE_IN_AOI_REPORT:
-	// report.AreaList = (*subscription.EventList)[eventIndex].AreaList
-	case models.Amf_EvtExpos_AmfEventType_TIMEZONE_REPORT:
-		report.Timezone = ue.TimeZone
-	case models.Amf_EvtExpos_AmfEventType_ACCESS_TYPE_REPORT:
-		for accessType, state := range ue.State {
-			if state.Is(context.Registered) {
-				report.AccessTypeList = append(report.AccessTypeList, accessType)
-			}
-		}
-	case models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT:
-		var rmInfos []models.Amf_EvtExpos_RmInfo
-		for accessType, state := range ue.State {
-			rmInfo := models.Amf_EvtExpos_RmInfo{
-				RmState:    models.Amf_EvtExpos_RmState_DEREGISTERED,
-				AccessType: accessType,
-			}
-			if state.Is(context.Registered) {
-				rmInfo.RmState = models.Amf_EvtExpos_RmState_REGISTERED
-			}
-			rmInfos = append(rmInfos, rmInfo)
-		}
-		report.RmInfoList = rmInfos
-	case models.Amf_EvtExpos_AmfEventType_CONNECTIVITY_STATE_REPORT:
-		report.CmInfoList = ue.GetCmInfo()
-	case models.Amf_EvtExpos_AmfEventType_REACHABILITY_REPORT:
-		report.Reachability = ue.Reachability
-	case models.Amf_EvtExpos_AmfEventType_COMMUNICATION_FAILURE_REPORT:
-		// TODO : report.CommFailure
-	case models.Amf_EvtExpos_AmfEventType_SUBSCRIPTION_ID_CHANGE:
-		report.SubscriptionId = subscriptionId
-	case models.Amf_EvtExpos_AmfEventType_SUBSCRIPTION_ID_ADDITION:
-		report.SubscriptionId = subscriptionId
-	}
-	return report, ok
-}
-
-func (p *Processor) getDuration(expiry *time.Time, remainDuration *int32) bool {
-	if expiry != nil {
-		if time.Now().After(*expiry) {
-			return false
-		} else {
-			duration := time.Until(*expiry)
-			*remainDuration = int32(duration.Seconds())
-		}
-	}
-	return true
+	c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+	c.JSON(http.StatusForbidden, problemDetails)
 }
