@@ -67,9 +67,17 @@ func runPeriodicReporting(ue *amf_context.AmfUe, subscriptionId string, period t
 // notification. It returns false once the subscription is gone or expired,
 // telling the caller to stop ticking.
 func firePeriodicReport(ue *amf_context.AmfUe, subscriptionId string) bool {
+	amfSelf := amf_context.GetSelf()
 	ue.Lock.Lock()
 	sub, ok := ue.EventSubscriptionsInfo[subscriptionId]
 	if !ok {
+		ue.Lock.Unlock()
+		return false
+	}
+	// Stop once the UE has left the pool, instead of reporting on a UE the AMF no longer serves.
+	pooled, found := amfSelf.AmfUeFindBySupi(ue.Supi)
+	if !found || pooled != ue {
+		delete(ue.EventSubscriptionsInfo, subscriptionId)
 		ue.Lock.Unlock()
 		return false
 	}
@@ -140,10 +148,22 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	}
 	ue.Lock.Unlock()
 
-	for _, d := range toSend {
-		SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
+	if len(toSend) == 0 {
+		return
 	}
+	// Called from the GMM state machine: delivery is an outbound HTTP call to a
+	// subscriber-controlled endpoint, so it must not run on that goroutine.
+	go func() {
+		notifySlots <- struct{}{}
+		defer func() { <-notifySlots }()
+		for _, d := range toSend {
+			SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
+		}
+	}()
 }
+
+// notifySlots bounds the number of concurrent asynchronous delivery batches.
+var notifySlots = make(chan struct{}, 32)
 
 // DO NOT handle AmfEventType_PRESENCE_IN_AOI_REPORT and AmfEventType_UES_IN_AREA_REPORT(about area)
 func NewAmfEventReport(

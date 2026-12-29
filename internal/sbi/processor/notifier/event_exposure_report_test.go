@@ -93,9 +93,9 @@ func TestStartPeriodicReporting_FiresRepeatedlyThenStopsAtExpiry(t *testing.T) {
 			Options: &models.Amf_EvtExpos_AmfEventMode{
 				Trigger:   models.Amf_EvtExpos_AmfEventTrigger_PERIODIC,
 				RepPeriod: repPeriodTicks,
-				// Expires after ~6 ticks: enough fires to prove repetition,
-				// short enough to keep the test fast.
-				Expiry: ptrTime(time.Now().Add(6 * time.Duration(repPeriodTicks) * periodicReportTickUnit)),
+				// Expires after ~20 ticks: enough room for slow TLS handshakes under -race
+				// while still proving repetition, and short enough to keep the test fast.
+				Expiry: ptrTime(time.Now().Add(20 * time.Duration(repPeriodTicks) * periodicReportTickUnit)),
 			},
 		},
 	}
@@ -235,3 +235,86 @@ func waitForCount(t *testing.T, r *notifyRecorder, want int) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestRejectDisallowedDial(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "10.0.0.5:443", "169.254.169.254:80", "[::1]:443", "[fd00::1]:443"} {
+		if err := rejectDisallowedDial("tcp", addr, nil); err == nil {
+			t.Errorf("dial to %s must be rejected", addr)
+		}
+	}
+	if err := rejectDisallowedDial("tcp", "8.8.8.8:443", nil); err != nil {
+		t.Errorf("public address must be allowed: %v", err)
+	}
+	if err := rejectDisallowedDial("tcp", "example.com:443", nil); err == nil {
+		t.Error("an unresolved host name must be rejected: Control only ever sees resolved IPs")
+	}
+}
+
+// TestFirePeriodicReport_StopsWhenUeLeavesPool checks a ticker does not keep
+// reporting on a UE that was removed from the AMF's pool.
+func TestFirePeriodicReport_StopsWhenUeLeavesPool(t *testing.T) {
+	ue := newScheduleTestUe(t)
+	ue.Lock.Lock()
+	ue.EventSubscriptionsInfo["sub-gone"] = &amf_context.AmfUeEventSubscription{
+		EventSubscription: &models.Amf_Comm_ExtAmfEventSubscription{
+			EventList: []models.Amf_EvtExpos_AmfEvent{{Type: models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT}},
+		},
+	}
+	ue.Lock.Unlock()
+
+	amf_context.GetSelf().UePool.Delete(testScheduleSupi)
+	if firePeriodicReport(ue, "sub-gone") {
+		t.Fatal("firePeriodicReport must report false once the UE left the pool")
+	}
+	ue.Lock.Lock()
+	_, still := ue.EventSubscriptionsInfo["sub-gone"]
+	ue.Lock.Unlock()
+	if still {
+		t.Error("the stale subscription entry must be removed")
+	}
+}
+
+// TestFireContinuousEventReport_DoesNotBlockOnSlowSubscriber checks the call, made from the
+// GMM state machine, returns before delivery to a slow subscriber completes.
+func TestFireContinuousEventReport_DoesNotBlockOnSlowSubscriber(t *testing.T) {
+	release := make(chan struct{})
+	delivered := make(chan struct{}, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		delivered <- struct{}{}
+	}))
+	t.Cleanup(server.Close)
+	stubNotifyPipeline(t, server)
+
+	ue := newScheduleTestUe(t)
+	remain := int32(5)
+	ue.Lock.Lock()
+	ue.EventSubscriptionsInfo["sub-slow"] = &amf_context.AmfUeEventSubscription{
+		RemainReports: &remain,
+		EventSubscription: &models.Amf_Comm_ExtAmfEventSubscription{
+			EventNotifyUri: server.URL,
+			Options: &models.Amf_EvtExpos_AmfEventMode{
+				Trigger: models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS, MaxReports: 5,
+			},
+			EventList: []models.Amf_EvtExpos_AmfEvent{{Type: models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT}},
+		},
+	}
+	ue.Lock.Unlock()
+
+	returned := make(chan struct{})
+	go func() {
+		FireContinuousEventReport(ue, models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("FireContinuousEventReport blocked on a slow subscriber")
+	}
+	close(release)
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notification was never delivered")
+	}
+}

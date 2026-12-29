@@ -337,6 +337,22 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 
 	if len(modifySubscriptionRequest.AmfUpdateEventOptions) != 0 {
 		contextSubscription.Expiry = modifySubscriptionRequest.AmfUpdateEventOptions[0].Value
+		for _, supi := range contextSubscription.UeSupiList {
+			ue, ueFound := amfSelf.AmfUeFindBySupi(supi)
+			if !ueFound {
+				continue
+			}
+			ue.Lock.Lock()
+			if info := ue.EventSubscriptionsInfo[subscriptionID]; info != nil && info.EventSubscription != nil &&
+				info.EventSubscription.Options != nil {
+				updated := *info.EventSubscription
+				options := *updated.Options
+				options.Expiry = contextSubscription.Expiry
+				updated.Options = &options
+				info.EventSubscription = &updated
+			}
+			ue.Lock.Unlock()
+		}
 	} else if len(modifySubscriptionRequest.AmfUpdateEventSubscriptions) != 0 {
 		subscription := &contextSubscription.EventSubscription
 		if !contextSubscription.IsAnyUe && !contextSubscription.IsGroupUe {

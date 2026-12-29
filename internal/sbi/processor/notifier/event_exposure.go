@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -19,8 +21,27 @@ import (
 	Nnrf_NFDiscovery "github.com/free5gc/openapi/nrf/NFDisc"
 )
 
+// rejectDisallowedDial runs after DNS resolution with the address actually being
+// dialled, so a name that resolved to a public address during the pre-check cannot
+// be re-resolved to an internal one for the connection (DNS rebinding).
+func rejectDisallowedDial(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip == nil || isDisallowedIP(ip) {
+		return fmt.Errorf("notify destination %q is not allowed", host)
+	}
+	return nil
+}
+
 var eventNotifyClient = &http.Client{
 	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		// No proxy: an environment proxy would connect on our behalf and bypass the check.
+		Proxy:       nil,
+		DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: rejectDisallowedDial}).DialContext,
+	},
 	// The destination is a subscriber-supplied callback URI (TS 29.518
 	// eventNotifyUri); following a redirect would let it retarget the
 	// OAuth-bearing POST to a host we never validated.
