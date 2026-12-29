@@ -101,6 +101,11 @@ func HandleNAS(ranUe *amf_context.RanUe, procedureCode int64, nasPdu []byte, ini
 			gmm_common.ClearHoldingRanUe(holdingAmfUe.GetRanUe(ranUe.Ran.AnType))
 			ranUe.ClearHoldingAmfUe()
 		}
+		if initialMessage && ranUe.Ran.AnType == models.AccessType_3_GPP_ACCESS {
+			// TS 33.501 6.8.1.2.2, 6.8.1.3: the K_gNB of a new connection comes from the uplink NAS COUNT of the
+			// message that initiated the transition from CM-IDLE, unless a SECURITY MODE COMPLETE follows
+			amfUe.UpdateSecurityContext(models.AccessType_3_GPP_ACCESS)
+		}
 	}
 
 	isNasMsgRcv = true
