@@ -161,7 +161,8 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 
 	// Called from the GMM state machine: delivery is an outbound HTTP call to a
 	// subscriber-controlled endpoint, so it must not run on that goroutine.
-	for _, d := range toSend {
+	for i := range toSend {
+		d := toSend[i]
 		go func() {
 			defer releaseDelivery(d.key)
 			SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})

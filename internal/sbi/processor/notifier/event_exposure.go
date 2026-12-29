@@ -22,7 +22,7 @@ import (
 )
 
 // rejectDisallowedDial runs after DNS resolution with the address actually being
-// dialled, so a name that resolved to a public address during the pre-check cannot
+// dialed, so a name that resolved to a public address during the pre-check cannot
 // be re-resolved to an internal one for the connection (DNS rebinding).
 func rejectDisallowedDial(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)

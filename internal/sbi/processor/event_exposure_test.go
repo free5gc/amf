@@ -1,6 +1,7 @@
 package processor
 
 import (
+	stdctx "context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -378,7 +379,7 @@ func bearerFor(nfId string) string {
 func requestWithToken(method, authorization string) (*gin.Context, *httptest.ResponseRecorder) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(method, "/", nil)
+	c.Request = httptest.NewRequestWithContext(stdctx.Background(), method, "/", nil)
 	c.Request.Header.Set("Authorization", authorization)
 	return c, w
 }
