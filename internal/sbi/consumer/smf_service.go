@@ -178,6 +178,7 @@ func (s *nsmfService) SendCreateSmContextRequest(ue *amf_context.AmfUe, smContex
 	postSmContextReponse, localErr := client.SMContextsCollectionApi.
 		PostSmContexts(ctx, &postSmContextsRequest)
 	if localErr == nil {
+		smContext.SetSatelliteBackhaulCat(smContextCreateData.SatelliteBackhaulCat)
 		location := postSmContextReponse.Location
 
 		if location == "" {
@@ -519,6 +520,7 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 		return nil, nil, nil, openapi.ReportError("smf not found")
 	}
 
+	updateData.SatelliteBackhaulCat = smContext.SatelliteBackhaulChange()
 	smCtxRef := smContext.SmContextRef()
 	updateSmContextRequest := Nsmf_PDUSession.UpdateSmContextRequest{
 		SmContextRef: &smCtxRef,
@@ -538,6 +540,9 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 		UpdateSmContext(ctx, &updateSmContextRequest)
 	if localErr == nil {
 		response = updateSmContextReponse.UpdateSmContextResponse200
+		if updateData.SatelliteBackhaulCat != "" {
+			smContext.SetSatelliteBackhaulCat(updateData.SatelliteBackhaulCat)
+		}
 	} else {
 		errorResponse, problemDetail, err1 = updateSmContextErrorAnswer(localErr)
 	}
