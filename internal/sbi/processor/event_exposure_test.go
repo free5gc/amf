@@ -1,10 +1,14 @@
 package processor
 
 import (
+	"encoding/base64"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 
@@ -364,4 +368,70 @@ func TestCreateAMFEventSubscriptionProcedureGroupIdImmediateReport(t *testing.T)
 	require.True(t, ok, "the UE in group G1 must have the subscription backfilled")
 	_, ok = ueOutOfGroup.EventSubscriptionsInfo[rsp.SubscriptionId]
 	require.False(t, ok, "the UE outside group G1 must not have the subscription backfilled")
+}
+
+func bearerFor(nfId string) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"` + nfId + `"}`))
+	return "Bearer x." + payload + ".y"
+}
+
+func requestWithToken(method, authorization string) (*gin.Context, *httptest.ResponseRecorder) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(method, "/", nil)
+	c.Request.Header.Set("Authorization", authorization)
+	return c, w
+}
+
+// TestSubscriptionOwnerChecks covers binding a subscription to the NF instance that created it.
+func TestSubscriptionOwnerChecks(t *testing.T) {
+	self := context.GetSelf()
+	saved := self.OAuth2Required.Load()
+	t.Cleanup(func() { self.OAuth2Required.Store(saved) })
+	self.OAuth2Required.Store(true)
+	p := &Processor{}
+
+	const subId = "owner-test-sub"
+	self.NewEventSubscription(subId, &context.AMFContextEventSubscription{OwnerNfId: "nf-owner"})
+	t.Cleanup(func() { self.DeleteEventSubscription(subId) })
+
+	c, w := requestWithToken(http.MethodPatch, bearerFor("nf-owner"))
+	if !p.authorizeSubscriptionOwner(c, subId) {
+		t.Errorf("the owner must be allowed, got status %d", w.Code)
+	}
+	c, w = requestWithToken(http.MethodPatch, bearerFor("nf-other"))
+	if p.authorizeSubscriptionOwner(c, subId) || w.Code != http.StatusForbidden {
+		t.Errorf("another NF must be rejected with 403, got status %d", w.Code)
+	}
+	c, _ = requestWithToken(http.MethodPatch, "")
+	if p.authorizeSubscriptionOwner(c, subId) {
+		t.Error("a request without a token must be rejected")
+	}
+	c, _ = requestWithToken(http.MethodPatch, bearerFor("nf-other"))
+	if !p.authorizeSubscriptionOwner(c, "no-such-subscription") {
+		t.Error("an unknown subscription must pass through so the procedure answers 404")
+	}
+
+	self.OAuth2Required.Store(false)
+	c, _ = requestWithToken(http.MethodPatch, bearerFor("nf-other"))
+	if !p.authorizeSubscriptionOwner(c, subId) {
+		t.Error("without OAuth2 there is no identity to enforce")
+	}
+}
+
+func TestCreateSubscriptionRequiresMatchingNfId(t *testing.T) {
+	self := context.GetSelf()
+	saved := self.OAuth2Required.Load()
+	t.Cleanup(func() { self.OAuth2Required.Store(saved) })
+	self.OAuth2Required.Store(true)
+	p := &Processor{}
+
+	body := models.Amf_EvtExpos_AmfCreateEventSubscription{
+		Subscription: &models.Amf_EvtExpos_AmfEventSubscription{NfId: "someone-else"},
+	}
+	c, w := requestWithToken(http.MethodPost, bearerFor("nf-caller"))
+	p.HandleCreateAMFEventSubscription(c, body)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("NfId different from the token subject must be rejected with 403, got %d", w.Code)
+	}
 }

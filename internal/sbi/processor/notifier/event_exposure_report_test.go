@@ -318,3 +318,44 @@ func TestFireContinuousEventReport_DoesNotBlockOnSlowSubscriber(t *testing.T) {
 		t.Fatal("notification was never delivered")
 	}
 }
+
+// TestFireContinuousEventReport_DropsWhenDeliveryQueueFull checks a full queue drops the batch
+// instead of spawning goroutines that wait for a slot.
+func TestFireContinuousEventReport_DropsWhenDeliveryQueueFull(t *testing.T) {
+	recorder := &notifyRecorder{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.hit()
+	}))
+	t.Cleanup(server.Close)
+	stubNotifyPipeline(t, server)
+
+	for i := 0; i < cap(notifySlots); i++ {
+		notifySlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for len(notifySlots) > 0 {
+			<-notifySlots
+		}
+	})
+
+	ue := newScheduleTestUe(t)
+	remain := int32(5)
+	ue.Lock.Lock()
+	ue.EventSubscriptionsInfo["sub-full"] = &amf_context.AmfUeEventSubscription{
+		RemainReports: &remain,
+		EventSubscription: &models.Amf_Comm_ExtAmfEventSubscription{
+			EventNotifyUri: server.URL,
+			Options: &models.Amf_EvtExpos_AmfEventMode{
+				Trigger: models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS, MaxReports: 5,
+			},
+			EventList: []models.Amf_EvtExpos_AmfEvent{{Type: models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT}},
+		},
+	}
+	ue.Lock.Unlock()
+
+	FireContinuousEventReport(ue, models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT)
+	time.Sleep(200 * time.Millisecond)
+	if got := recorder.get(); got != 0 {
+		t.Errorf("a batch must be dropped when every delivery slot is busy, but %d notification(s) were sent", got)
+	}
+}

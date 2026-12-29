@@ -153,8 +153,13 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	}
 	// Called from the GMM state machine: delivery is an outbound HTTP call to a
 	// subscriber-controlled endpoint, so it must not run on that goroutine.
+	select {
+	case notifySlots <- struct{}{}:
+	default:
+		logger.EeLog.Warnf("dropping %d event notification(s) for supi[%s]: delivery queue is full", len(toSend), ue.Supi)
+		return
+	}
 	go func() {
-		notifySlots <- struct{}{}
 		defer func() { <-notifySlots }()
 		for _, d := range toSend {
 			SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
@@ -162,7 +167,8 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	}()
 }
 
-// notifySlots bounds the number of concurrent asynchronous delivery batches.
+// notifySlots bounds the number of concurrent asynchronous delivery batches; when all are busy a batch
+// is dropped rather than queued, so a stuck subscriber cannot accumulate goroutines.
 var notifySlots = make(chan struct{}, 32)
 
 // DO NOT handle AmfEventType_PRESENCE_IN_AOI_REPORT and AmfEventType_UES_IN_AREA_REPORT(about area)

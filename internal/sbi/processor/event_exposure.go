@@ -11,6 +11,7 @@ import (
 	"github.com/free5gc/amf/internal/context"
 	"github.com/free5gc/amf/internal/logger"
 	callback "github.com/free5gc/amf/internal/sbi/processor/notifier"
+	"github.com/free5gc/amf/internal/util"
 	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/metrics/sbi"
 )
@@ -18,7 +19,15 @@ import (
 func (p *Processor) HandleCreateAMFEventSubscription(c *gin.Context,
 	createEventSubscription models.Amf_EvtExpos_AmfCreateEventSubscription,
 ) {
-	createdEventSubscription, problemDetails := p.CreateAMFEventSubscriptionProcedure(createEventSubscription)
+	owner, enforced := util.AuthenticatedNfId(c)
+	if enforced {
+		subscription := createEventSubscription.Subscription
+		if owner == "" || subscription == nil || subscription.NfId != owner {
+			p.writeForbidden(c, "nfId does not match the authenticated NF instance")
+			return
+		}
+	}
+	createdEventSubscription, problemDetails := p.createAMFEventSubscription(createEventSubscription, owner)
 	if createdEventSubscription != nil {
 		c.JSON(http.StatusCreated, createdEventSubscription)
 	} else if problemDetails != nil {
@@ -40,6 +49,15 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 ) (
 	*models.Amf_EvtExpos_AmfCreatedEventSubscription, *models.ProblemDetails,
 ) {
+	return p.createAMFEventSubscription(createEventSubscription, "")
+}
+
+func (p *Processor) createAMFEventSubscription(
+	createEventSubscription models.Amf_EvtExpos_AmfCreateEventSubscription,
+	ownerNfId string,
+) (
+	*models.Amf_EvtExpos_AmfCreatedEventSubscription, *models.ProblemDetails,
+) {
 	amfSelf := context.GetSelf()
 
 	createdEventSubscription := &models.Amf_EvtExpos_AmfCreatedEventSubscription{}
@@ -51,7 +69,7 @@ func (p *Processor) CreateAMFEventSubscriptionProcedure(
 		}
 		return nil, problemDetails
 	}
-	contextEventSubscription := &context.AMFContextEventSubscription{}
+	contextEventSubscription := &context.AMFContextEventSubscription{OwnerNfId: ownerNfId}
 	contextEventSubscription.EventSubscription = *subscription
 	var isImmediate bool
 	var immediateFlags []bool
@@ -259,6 +277,9 @@ func (p *Processor) HandleDeleteAMFEventSubscription(c *gin.Context) {
 	logger.EeLog.Infoln("Handle Delete AMF Event Subscription")
 
 	subscriptionID := c.Param("subscriptionId")
+	if !p.authorizeSubscriptionOwner(c, subscriptionID) {
+		return
+	}
 
 	problemDetails := p.DeleteAMFEventSubscriptionProcedure(subscriptionID)
 	if problemDetails != nil {
@@ -301,6 +322,9 @@ func (p *Processor) HandleModifyAMFEventSubscription(c *gin.Context,
 	logger.EeLog.Infoln("Handle Modify AMF Event Subscription")
 
 	subscriptionID := c.Param("subscriptionId")
+	if !p.authorizeSubscriptionOwner(c, subscriptionID) {
+		return
+	}
 
 	updatedEventSubscription, problemDetails := p.
 		ModifyAMFEventSubscriptionProcedure(subscriptionID, modifySubscriptionRequest)
@@ -477,3 +501,29 @@ func (p *Processor) ModifyAMFEventSubscriptionProcedure(
 // CONTINUOUS path (FireContinuousEventReport) is invoked from the GMM state
 // machine, which cannot import this package without an import cycle
 // (gmm -> processor -> nas -> gmm). See notifier/event_exposure_report.go.
+
+// authorizeSubscriptionOwner rejects a request that is not from the NF instance that created the
+// subscription. An unknown subscription is passed through so the procedure answers 404.
+func (p *Processor) authorizeSubscriptionOwner(c *gin.Context, subscriptionID string) bool {
+	caller, enforced := util.AuthenticatedNfId(c)
+	if !enforced {
+		return true
+	}
+	subscription, ok := context.GetSelf().FindEventSubscription(subscriptionID)
+	if !ok || (caller != "" && subscription.OwnerNfId == caller) {
+		return true
+	}
+	p.writeForbidden(c, "the subscription belongs to another NF instance")
+	return false
+}
+
+func (p *Processor) writeForbidden(c *gin.Context, detail string) {
+	problemDetails := &models.ProblemDetails{
+		Title:  "Forbidden",
+		Status: http.StatusForbidden,
+		Detail: detail,
+		Cause:  "MODIFICATION_NOT_ALLOWED",
+	}
+	c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
+	c.JSON(http.StatusForbidden, problemDetails)
+}
