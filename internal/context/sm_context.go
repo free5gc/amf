@@ -42,6 +42,11 @@ type SmContext struct {
 
 	// counted in the PDU session metrics, while stored in an AmfUe
 	counted bool
+
+	// satellite backhaul category signaled to the SMF, "" for none (TS 29.502 clause 5.2.2.8.2.21)
+	satBackhaulCat models.SatelliteBackhaulCategory
+	// RAN node of the activation of the user plane being sent, see ActivateUpCnx
+	activatingRan *AmfRan
 }
 
 // ActivateUpCnx runs send, a request to the SMF that activates the user plane of the session at the
@@ -55,6 +60,14 @@ func (c *SmContext) ActivateUpCnx(ran *AmfRan, ranUe *RanUe, send func() bool) {
 		ranUe.Log.Infof("PDU session %d: the connection is released, its activation is not sent", c.PduSessionID())
 		return
 	}
+	c.mu.Lock()
+	c.activatingRan = ran
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.activatingRan = nil
+		c.mu.Unlock()
+	}()
 	if send() {
 		c.upCnxRan, c.upCnxRanUe, c.upCnxReleased = ran, ranUe, false
 	}

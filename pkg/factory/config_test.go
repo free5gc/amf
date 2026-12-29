@@ -9,6 +9,7 @@ import (
 
 	"github.com/asaskevich/govalidator"
 
+	"github.com/free5gc/openapi/models"
 	"github.com/free5gc/util/nfheartbeat"
 )
 
@@ -181,6 +182,59 @@ func TestNfHeartBeatTimerRange(t *testing.T) {
 			fieldErr := govalidator.ErrorByField(err, "NfHeartBeatTimer")
 			if gotErr := fieldErr != ""; gotErr != tt.wantErr {
 				t.Errorf("nfHeartBeatTimer %d: field error = %q, want error %v", tt.timer, fieldErr, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSatelliteBackhaul_validate(t *testing.T) {
+	plmn := &models.PlmnId{Mcc: "208", Mnc: "93"}
+	tests := []struct {
+		name    string
+		item    SatelliteBackhaul
+		wantErr bool
+	}{
+		{"valid GEO", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"000102", "abcdef12"},
+		}, false},
+		{"valid OTHER_SAT", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_OTHER_SAT, PlmnId: plmn,
+			GnbIds: []string{"ABCDEF"},
+		}, false},
+		{"non-satellite is not configurable", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_NON_SATELLITE,
+			PlmnId:   plmn, GnbIds: []string{"000102"},
+		}, true},
+		{"unknown category", SatelliteBackhaul{Category: "GSO", PlmnId: plmn, GnbIds: []string{"000102"}}, true},
+		{"missing category", SatelliteBackhaul{PlmnId: plmn, GnbIds: []string{"000102"}}, true},
+		{"missing plmn", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_LEO,
+			GnbIds:   []string{"000102"},
+		}, true},
+		{"missing gnb ids", SatelliteBackhaul{Category: models.SatelliteBackhaulCategory_LEO, PlmnId: plmn}, true},
+		{"bad mcc", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_MEO,
+			PlmnId:   &models.PlmnId{Mcc: "20", Mnc: "93"}, GnbIds: []string{"000102"},
+		}, true},
+		{"bad mnc", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_MEO,
+			PlmnId:   &models.PlmnId{Mcc: "208", Mnc: "9"}, GnbIds: []string{"000102"},
+		}, true},
+		{"gnb id too short", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"0001"},
+		}, true},
+		{"gnb id not hex", SatelliteBackhaul{
+			Category: models.SatelliteBackhaulCategory_GEO, PlmnId: plmn,
+			GnbIds: []string{"00010g"},
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.item.validate()
+			if (err != nil) != tt.wantErr || got == tt.wantErr {
+				t.Errorf("validate() = %v, %v, wantErr %v", got, err, tt.wantErr)
 			}
 		})
 	}

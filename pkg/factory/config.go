@@ -116,6 +116,8 @@ type Configuration struct {
 	// NfHeartBeatTimer is the fallback heartbeat interval in seconds, from 1 to
 	// 3600 as the NRF accepts. The interval the NRF assigns always wins.
 	NfHeartBeatTimer int32 `yaml:"nfHeartBeatTimer,omitempty" valid:"optional,range(1|3600)"`
+
+	SatelliteBackhaulList []SatelliteBackhaul `yaml:"satelliteBackhaulList,omitempty" valid:"optional"`
 }
 
 type Logger struct {
@@ -251,6 +253,18 @@ func (c *Configuration) validate() (bool, error) {
 	if c.SupportLadnList != nil {
 		var errs govalidator.Errors
 		for _, v := range c.SupportLadnList {
+			if _, err := v.validate(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			return false, error(errs)
+		}
+	}
+
+	if c.SatelliteBackhaulList != nil {
+		var errs govalidator.Errors
+		for _, v := range c.SatelliteBackhaulList {
 			if _, err := v.validate(); err != nil {
 				errs = append(errs, err)
 			}
@@ -496,6 +510,37 @@ func (p *PlmnSupportItem) validate() (bool, error) {
 		}
 	}
 
+	if len(errs) > 0 {
+		return false, error(errs)
+	}
+
+	return true, nil
+}
+
+// SatelliteBackhaul gives the satellite backhaul category of the listed gNBs (TS 23.501 clause 5.43).
+type SatelliteBackhaul struct {
+	Category models.SatelliteBackhaulCategory `yaml:"category" valid:"required,in(GEO|MEO|LEO|OTHER_SAT)"`
+	PlmnId   *models.PlmnId                   `yaml:"plmnId" valid:"required"`
+	GnbIds   []string                         `yaml:"gnbIds" valid:"required"`
+}
+
+func (s *SatelliteBackhaul) validate() (bool, error) {
+	if _, err := govalidator.ValidateStruct(s); err != nil {
+		return false, appendInvalid(err)
+	}
+
+	var errs govalidator.Errors
+	if result := govalidator.StringMatches(s.PlmnId.Mcc, "^[0-9]{3}$"); !result {
+		errs = append(errs, fmt.Errorf("invalid mcc: %s, should be a 3-digit number", s.PlmnId.Mcc))
+	}
+	if result := govalidator.StringMatches(s.PlmnId.Mnc, "^[0-9]{2,3}$"); !result {
+		errs = append(errs, fmt.Errorf("invalid mnc: %s, should be a 2 or 3-digit number", s.PlmnId.Mnc))
+	}
+	for _, id := range s.GnbIds {
+		if result := govalidator.StringMatches(id, "^[A-Fa-f0-9]{6,8}$"); !result {
+			errs = append(errs, fmt.Errorf("invalid gnbId: %s, should be a 6 to 8 digit hex string", id))
+		}
+	}
 	if len(errs) > 0 {
 		return false, error(errs)
 	}
