@@ -1,6 +1,7 @@
 package callback
 
 import (
+	"sync"
 	"time"
 
 	amf_context "github.com/free5gc/amf/internal/context"
@@ -115,6 +116,7 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	type delivery struct {
 		sub    *models.Amf_Comm_ExtAmfEventSubscription
 		report models.Amf_EvtExpos_AmfEventReport
+		key    string
 	}
 	var toSend []delivery
 
@@ -135,12 +137,21 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 			continue
 		}
 
+		// Reserve delivery capacity before changing any subscription state, so a skipped
+		// notification does not use up one of the subscriber's reports.
+		key := deliveryKey(sub.EventSubscription)
+		if !reserveDelivery(key) {
+			logger.EeLog.Warnf("skipping event notification for supi[%s] subscription[%s]: "+
+				"too many deliveries to this subscriber are still in flight", ue.Supi, subscriptionId)
+			continue
+		}
 		SubReports(ue, subscriptionId)
 		report, ok := NewAmfEventReport(ue, eventType, subscriptionId)
 		if !ok {
+			releaseDelivery(key)
 			continue
 		}
-		toSend = append(toSend, delivery{sub.EventSubscription, report})
+		toSend = append(toSend, delivery{sub.EventSubscription, report, key})
 		if !report.State.Active {
 			StopPeriodicReportingLocked(ue, subscriptionId)
 			delete(ue.EventSubscriptionsInfo, subscriptionId)
@@ -148,28 +159,55 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	}
 	ue.Lock.Unlock()
 
-	if len(toSend) == 0 {
-		return
-	}
 	// Called from the GMM state machine: delivery is an outbound HTTP call to a
 	// subscriber-controlled endpoint, so it must not run on that goroutine.
-	select {
-	case notifySlots <- struct{}{}:
-	default:
-		logger.EeLog.Warnf("dropping %d event notification(s) for supi[%s]: delivery queue is full", len(toSend), ue.Supi)
-		return
-	}
-	go func() {
-		defer func() { <-notifySlots }()
-		for _, d := range toSend {
+	for _, d := range toSend {
+		go func() {
+			defer releaseDelivery(d.key)
 			SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
-		}
-	}()
+		}()
+	}
 }
 
-// notifySlots bounds the number of concurrent asynchronous delivery batches; when all are busy a batch
-// is dropped rather than queued, so a stuck subscriber cannot accumulate goroutines.
-var notifySlots = make(chan struct{}, 32)
+const (
+	maxInflightPerSubscriber = 4
+	maxInflightTotal         = 256
+)
+
+// deliveryGate counts asynchronous deliveries in flight, in total and per subscriber, so a slow
+// or unreachable subscriber can only exhaust its own share.
+var deliveryGate = struct {
+	sync.Mutex
+	total int
+	byKey map[string]int
+}{byKey: map[string]int{}}
+
+func deliveryKey(sub *models.Amf_Comm_ExtAmfEventSubscription) string {
+	if sub.NfId != "" {
+		return sub.NfId
+	}
+	return sub.EventNotifyUri
+}
+
+func reserveDelivery(key string) bool {
+	deliveryGate.Lock()
+	defer deliveryGate.Unlock()
+	if deliveryGate.total >= maxInflightTotal || deliveryGate.byKey[key] >= maxInflightPerSubscriber {
+		return false
+	}
+	deliveryGate.total++
+	deliveryGate.byKey[key]++
+	return true
+}
+
+func releaseDelivery(key string) {
+	deliveryGate.Lock()
+	defer deliveryGate.Unlock()
+	deliveryGate.total--
+	if deliveryGate.byKey[key]--; deliveryGate.byKey[key] <= 0 {
+		delete(deliveryGate.byKey, key)
+	}
+}
 
 // DO NOT handle AmfEventType_PRESENCE_IN_AOI_REPORT and AmfEventType_UES_IN_AREA_REPORT(about area)
 func NewAmfEventReport(

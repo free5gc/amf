@@ -93,9 +93,9 @@ func TestStartPeriodicReporting_FiresRepeatedlyThenStopsAtExpiry(t *testing.T) {
 			Options: &models.Amf_EvtExpos_AmfEventMode{
 				Trigger:   models.Amf_EvtExpos_AmfEventTrigger_PERIODIC,
 				RepPeriod: repPeriodTicks,
-				// Expires after ~20 ticks: enough room for slow TLS handshakes under -race
-				// while still proving repetition, and short enough to keep the test fast.
-				Expiry: ptrTime(time.Now().Add(20 * time.Duration(repPeriodTicks) * periodicReportTickUnit)),
+				// Long enough that a slow machine still sees several ticks before it,
+				// short enough to keep the test fast.
+				Expiry: ptrTime(time.Now().Add(time.Second)),
 			},
 		},
 	}
@@ -103,7 +103,7 @@ func TestStartPeriodicReporting_FiresRepeatedlyThenStopsAtExpiry(t *testing.T) {
 	StartPeriodicReporting(ue, subscriptionId, sub)
 	ue.Lock.Unlock()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for recorder.get() < 3 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -111,15 +111,21 @@ func TestStartPeriodicReporting_FiresRepeatedlyThenStopsAtExpiry(t *testing.T) {
 		t.Fatalf("expected at least 3 periodic notifications, got %d", got)
 	}
 
-	// Let it run past Expiry, then confirm it actually stopped: the
-	// subscription entry is gone and the count stops climbing.
-	time.Sleep(300 * time.Millisecond)
-	ue.Lock.Lock()
-	_, stillPresent := ue.EventSubscriptionsInfo[subscriptionId]
-	ue.Lock.Unlock()
-	if stillPresent {
-		t.Error("expected the subscription to be removed once Expiry passed")
+	// Once Expiry passes the ticker must remove the subscription and stop.
+	stillPresent := true
+	for time.Now().Before(deadline) {
+		ue.Lock.Lock()
+		_, stillPresent = ue.EventSubscriptionsInfo[subscriptionId]
+		ue.Lock.Unlock()
+		if !stillPresent {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	if stillPresent {
+		t.Fatal("expected the subscription to be removed once Expiry passed")
+	}
+	time.Sleep(100 * time.Millisecond) // let an in-flight notification finish
 	countAtExpiry := recorder.get()
 	time.Sleep(200 * time.Millisecond)
 	if recorder.get() != countAtExpiry {
@@ -319,9 +325,10 @@ func TestFireContinuousEventReport_DoesNotBlockOnSlowSubscriber(t *testing.T) {
 	}
 }
 
-// TestFireContinuousEventReport_DropsWhenDeliveryQueueFull checks a full queue drops the batch
-// instead of spawning goroutines that wait for a slot.
-func TestFireContinuousEventReport_DropsWhenDeliveryQueueFull(t *testing.T) {
+// TestFireContinuousEventReport_SkipsSubscriberAtItsLimit checks a subscriber that already has
+// its maximum deliveries in flight is skipped without using up one of its reports, while another
+// subscriber is still served.
+func TestFireContinuousEventReport_SkipsSubscriberAtItsLimit(t *testing.T) {
 	recorder := &notifyRecorder{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder.hit()
@@ -329,33 +336,58 @@ func TestFireContinuousEventReport_DropsWhenDeliveryQueueFull(t *testing.T) {
 	t.Cleanup(server.Close)
 	stubNotifyPipeline(t, server)
 
-	for i := 0; i < cap(notifySlots); i++ {
-		notifySlots <- struct{}{}
+	for i := 0; i < maxInflightPerSubscriber; i++ {
+		if !reserveDelivery("nf-slow") {
+			t.Fatal("setup: reservation must succeed below the limit")
+		}
 	}
 	t.Cleanup(func() {
-		for len(notifySlots) > 0 {
-			<-notifySlots
+		for i := 0; i < maxInflightPerSubscriber; i++ {
+			releaseDelivery("nf-slow")
 		}
 	})
+	if reserveDelivery("nf-slow") {
+		t.Fatal("a fifth in-flight delivery for one subscriber must be refused")
+	}
 
 	ue := newScheduleTestUe(t)
-	remain := int32(5)
-	ue.Lock.Lock()
-	ue.EventSubscriptionsInfo["sub-full"] = &amf_context.AmfUeEventSubscription{
-		RemainReports: &remain,
-		EventSubscription: &models.Amf_Comm_ExtAmfEventSubscription{
-			EventNotifyUri: server.URL,
-			Options: &models.Amf_EvtExpos_AmfEventMode{
-				Trigger: models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS, MaxReports: 5,
+	slowRemain, otherRemain := int32(5), int32(5)
+	newSub := func(nfId string, remain *int32) *amf_context.AmfUeEventSubscription {
+		return &amf_context.AmfUeEventSubscription{
+			RemainReports: remain,
+			EventSubscription: &models.Amf_Comm_ExtAmfEventSubscription{
+				EventNotifyUri: server.URL,
+				NfId:           nfId,
+				Options: &models.Amf_EvtExpos_AmfEventMode{
+					Trigger: models.Amf_EvtExpos_AmfEventTrigger_CONTINUOUS, MaxReports: 5,
+				},
+				EventList: []models.Amf_EvtExpos_AmfEvent{
+					{Type: models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT},
+				},
 			},
-			EventList: []models.Amf_EvtExpos_AmfEvent{{Type: models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT}},
-		},
+		}
 	}
+	ue.Lock.Lock()
+	ue.EventSubscriptionsInfo["sub-slow"] = newSub("nf-slow", &slowRemain)
+	ue.EventSubscriptionsInfo["sub-other"] = newSub("nf-other", &otherRemain)
 	ue.Lock.Unlock()
 
 	FireContinuousEventReport(ue, models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT)
-	time.Sleep(200 * time.Millisecond)
-	if got := recorder.get(); got != 0 {
-		t.Errorf("a batch must be dropped when every delivery slot is busy, but %d notification(s) were sent", got)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for recorder.get() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := recorder.get(); got != 1 {
+		t.Errorf("only the other subscriber must be notified, got %d notification(s)", got)
+	}
+	ue.Lock.Lock()
+	defer ue.Lock.Unlock()
+	if slowRemain != 5 {
+		t.Errorf("a skipped notification must not use up a report, remaining = %d", slowRemain)
+	}
+	if otherRemain != 4 {
+		t.Errorf("the delivered notification must use one report, remaining = %d", otherRemain)
 	}
 }
