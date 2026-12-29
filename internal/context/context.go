@@ -35,6 +35,7 @@ var (
 
 func init() {
 	GetSelf().LadnPool = make(map[string]factory.Ladn)
+	GetSelf().SatelliteBackhaulPool = make(map[string]models.SatelliteBackhaulCategory)
 	GetSelf().EventSubscriptionIDGenerator = idgenerator.NewGenerator(1, math.MaxInt32)
 	GetSelf().Name = "amf"
 	GetSelf().UriScheme = models.UriScheme_HTTPS
@@ -57,10 +58,11 @@ var _ NFContext = &AMFContext{}
 type AMFContext struct {
 	EventSubscriptionIDGenerator *idgenerator.IDGenerator
 	EventSubscriptions           sync.Map
-	UePool                       sync.Map                // map[supi]*AmfUe
-	RanUePool                    sync.Map                // map[AmfUeNgapID]*RanUe
-	AmfRanPool                   sync.Map                // map[net.Conn]*AmfRan
-	LadnPool                     map[string]factory.Ladn // dnn as key
+	UePool                       sync.Map                                    // map[supi]*AmfUe
+	RanUePool                    sync.Map                                    // map[AmfUeNgapID]*RanUe
+	AmfRanPool                   sync.Map                                    // map[net.Conn]*AmfRan
+	LadnPool                     map[string]factory.Ladn                     // dnn as key
+	SatelliteBackhaulPool        map[string]models.SatelliteBackhaulCategory // see satelliteBackhaulKey
 	SupportTaiLists              []models.Tai
 	ServedGuamiList              []models.Guami
 	PlmnSupportList              []factory.PlmnSupportItem
@@ -141,6 +143,7 @@ func InitAmfContext(context *AMFContext) {
 	for _, ladn := range configuration.SupportLadnList {
 		context.LadnPool[ladn.Dnn] = ladn
 	}
+	context.LoadSatelliteBackhaul(configuration.SatelliteBackhaulList)
 	context.NrfUri = config.GetNrfUri()
 	context.NrfCertPem = configuration.NrfCertPem
 	security := configuration.Security
@@ -602,6 +605,9 @@ func (context *AMFContext) Reset() {
 	})
 	for key := range context.LadnPool {
 		delete(context.LadnPool, key)
+	}
+	for key := range context.SatelliteBackhaulPool {
+		delete(context.SatelliteBackhaulPool, key)
 	}
 	context.RanUePool.Range(func(key, value interface{}) bool {
 		context.RanUePool.Delete(key)

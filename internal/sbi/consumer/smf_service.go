@@ -275,6 +275,9 @@ func (s *nsmfService) buildCreateSmContextRequest(ue *amf_context.AmfUe, smConte
 	}
 	smContextCreateData.UeLocation = &ue.Location
 	smContextCreateData.UeTimeZone = ue.TimeZone
+	if ranUe := ue.GetRanUe(smContext.AccessType()); ranUe != nil && ranUe.Ran != nil {
+		smContextCreateData.SatelliteBackhaulCat = context.SatelliteBackhaulCategory(ranUe.Ran.RanId)
+	}
 	smContextCreateData.SmContextStatusUri = context.GetIPv4Uri() + factory.AmfCallbackResUriPrefix + "/smContextStatus/" +
 		ue.Supi + "/" + strconv.Itoa(int(smContext.PduSessionID()))
 
