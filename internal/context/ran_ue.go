@@ -338,6 +338,8 @@ func (ranUe *RanUe) updateNRLocation(location *ie.UserLocationInformationNR) {
 	if location.TimeStamp != nil {
 		ranUe.Location.NrLocation.AgeOfLocationInformation = timestampToInt32(location.TimeStamp)
 	}
+	// It describes this location only, so a location without it clears it.
+	ranUe.NRNTNTAIInformation = nil
 	if location.IEExtensions != nil {
 		for _, ext := range location.IEExtensions.List {
 			if ext.NRNTNTAIInformation != nil {

@@ -115,3 +115,30 @@ func TestUpdateLocationDecodesNRNTNTAIInformationFromWireBytes(t *testing.T) {
 		t.Fatalf("unexpected TACListInNRNTN after round-trip: %+v", ranUe.NRNTNTAIInformation.TACListInNRNTN)
 	}
 }
+
+// NR-NTN TAI information describes the location it came with: a later location without it does not keep it.
+func TestUpdateLocationClearsStaleNRNTNTAIInformation(t *testing.T) {
+	ranUe := &RanUe{Log: logger.NgapLog}
+	plmn := aper.OctetString{0x02, 0xf8, 0x39}
+	tac := aper.OctetString{0x00, 0x00, 0x01}
+	nr := &ie.UserLocationInformationNR{
+		NRCGI: &ie.NRCGI{
+			PLMNIdentity:   &ie.PLMNIdentity{Value: plmn},
+			NRCellIdentity: &ie.NRCellIdentity{Value: aper.BitString{Bytes: []byte{0, 0, 0, 0, 0x10}, BitLength: 36}},
+		},
+		TAI: &ie.TAI{PLMNIdentity: &ie.PLMNIdentity{Value: plmn}, TAC: &ie.TAC{Value: tac}},
+		IEExtensions: &ie.ProtocolExtensionContainerUserLocationInformationNRExtIEs{
+			List: []ie.UserLocationInformationNRExtIEs{nrNTNTAIInformationExtIEs(plmn, tac)},
+		},
+	}
+	ranUe.UpdateLocation(&ie.UserLocationInformation{Choice: nr})
+	if ranUe.NRNTNTAIInformation == nil {
+		t.Fatal("NRNTNTAIInformation not stored on RanUe")
+	}
+
+	nr.IEExtensions = nil
+	ranUe.UpdateLocation(&ie.UserLocationInformation{Choice: nr})
+	if ranUe.NRNTNTAIInformation != nil {
+		t.Errorf("NRNTNTAIInformation = %+v, want it cleared", ranUe.NRNTNTAIInformation)
+	}
+}
