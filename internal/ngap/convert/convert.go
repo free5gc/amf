@@ -217,15 +217,28 @@ func SupportedTAItemRatType(item *ie.SupportedTAItem) models.RatType {
 	return ""
 }
 
-func RATRestrictionInformationToNgap(value models.RatType) ie.RATRestrictionInformation {
-	result := ie.RATRestrictionInformation{Value: aper.BitString{BitLength: 8}}
-	switch value {
-	case models.RatType_EUTRA:
-		result.Value.Bytes = []byte{0x80}
-	case models.RatType_NR:
-		result.Value.Bytes = []byte{0x40}
+// RATRestrictionInformationToNgap sets the bit of each restricted RAT (TS 38.413 9.3.3.5, RAT Restrictions).
+func RATRestrictionInformationToNgap(values ...models.RatType) ie.RATRestrictionInformation {
+	var bits byte
+	for _, value := range values {
+		switch value {
+		case models.RatType_EUTRA:
+			bits |= 0x80
+		case models.RatType_NR:
+			bits |= 0x40
+		case models.RatType_NR_U:
+			bits |= 0x20
+		case models.RatType_NR_LEO:
+			bits |= 0x10
+		case models.RatType_NR_MEO:
+			bits |= 0x08
+		case models.RatType_NR_GEO:
+			bits |= 0x04
+		case models.RatType_NR_OTHER_SAT:
+			bits |= 0x02
+		}
 	}
-	return result
+	return ie.RATRestrictionInformation{Value: aper.BitString{Bytes: []byte{bits}, BitLength: 8}}
 }
 
 func RanIdToModels(value ie.GlobalRANNodeID) models.GlobalRanNodeId {

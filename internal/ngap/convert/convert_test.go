@@ -139,3 +139,31 @@ func TestSupportedTAItemRatTypeFromNGSetupRequest(t *testing.T) {
 	require.Len(t, got.SupportedTAList.List, 1)
 	require.Equal(t, models.RatType_NR_GEO, SupportedTAItemRatType(&got.SupportedTAList.List[0]))
 }
+
+// The bit of each RAT in TS 38.413 9.3.3.5: e-UTRA 0, nR 1, nR-unlicensed 2, nR-LEO 3, nR-MEO 4, nR-GEO 5,
+// nR-OTHERSAT 6; bit 7 is reserved.
+func TestRATRestrictionInformationToNgap(t *testing.T) {
+	tests := []struct {
+		name string
+		rats []models.RatType
+		want byte
+	}{
+		{"none", nil, 0x00},
+		{"E-UTRA", []models.RatType{models.RatType_EUTRA}, 0x80},
+		{"NR", []models.RatType{models.RatType_NR}, 0x40},
+		{"NR unlicensed", []models.RatType{models.RatType_NR_U}, 0x20},
+		{"LEO", []models.RatType{models.RatType_NR_LEO}, 0x10},
+		{"MEO", []models.RatType{models.RatType_NR_MEO}, 0x08},
+		{"GEO", []models.RatType{models.RatType_NR_GEO}, 0x04},
+		{"other satellite", []models.RatType{models.RatType_NR_OTHER_SAT}, 0x02},
+		{"several", []models.RatType{models.RatType_NR, models.RatType_NR_GEO, models.RatType_NR_LEO}, 0x54},
+		{"a RAT without a bit is ignored", []models.RatType{models.RatType_NR_GEO, models.RatType_UTRA}, 0x04},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := RATRestrictionInformationToNgap(tt.rats...)
+			require.Equal(t, []byte{tt.want}, got.Value.Bytes)
+			require.Equal(t, uint64(8), got.Value.BitLength)
+		})
+	}
+}
