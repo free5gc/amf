@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -569,7 +570,7 @@ func HandleRegistrationRequest(ue *context.AmfUe, anType models.AccessType, proc
 		if ranUe.Ran != nil {
 			// ue.Ratype TS 23.502 4.2.2.1
 			// The AMF determines Access Type and RAT Type as defined in clause 5.3.2.3 of TS 23.501 .
-			ue.RatType = ranUe.Ran.UeRatType()
+			ue.RatType = ranUe.Ran.UeRatType(ranUe.Tai)
 		}
 	}
 
@@ -997,6 +998,22 @@ func terminateReplacedAMPolicyAssociation(ue *context.AmfUe, anType models.Acces
 
 // HandleInitialRegistration runs with RegistrationMu held, without holding the
 // general UE lock across external NF calls.
+// ratRestricted reports whether the subscriber's RAT restrictions cover the RAT type the UE is served in.
+func ratRestricted(ue *context.AmfUe) bool {
+	if ue.AccessAndMobilitySubscriptionData == nil {
+		return false
+	}
+	return slices.Contains(ue.AccessAndMobilitySubscriptionData.RatRestrictions, ue.RatType)
+}
+
+func rejectRestrictedRat(ue *context.AmfUe, anType models.AccessType) error {
+	if !ratRestricted(ue) {
+		return nil
+	}
+	gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_5GSSvcNotAllowed, "")
+	return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType)
+}
+
 func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) error {
 	ue.GmmLog.Infoln("Handle InitialRegistration")
 
@@ -1068,13 +1085,8 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 		}
 	}
 
-	if ue.AccessAndMobilitySubscriptionData != nil {
-		for _, restrictedRat := range ue.AccessAndMobilitySubscriptionData.RatRestrictions {
-			if ue.RatType == restrictedRat {
-				gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_5GSSvcNotAllowed, "")
-				return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType)
-			}
-		}
+	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
 	}
 
 	terminateReplacedAMPolicyAssociation(ue, anType)
@@ -1214,6 +1226,10 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 			gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_PLMNNotAllowed, "")
 			return errors.Wrap(err, "communicateWithUDM failed")
 		}
+	}
+
+	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
 	}
 
 	var reactivationResult *[psiArraySize]bool

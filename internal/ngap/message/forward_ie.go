@@ -133,15 +133,13 @@ func BuildIEMobilityRestrictionList(ue *context.AmfUe) ngapIE.MobilityRestrictio
 	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.RatRestrictions) > 0 {
 		mobilityRestrictionList.RATRestrictions = new(ngapIE.RATRestrictions)
 		ratRestrictions := mobilityRestrictionList.RATRestrictions
-		for _, ratType := range ue.AccessAndMobilitySubscriptionData.RatRestrictions {
-			plmn := ngapConvert.PlmnIdToNgap(ue.PlmnId)
-			restriction := ngapConvert.RATRestrictionInformationToNgap(ratType)
-			item := ngapIE.RATRestrictionsItem{
-				PLMNIdentity:              &plmn,
-				RATRestrictionInformation: &restriction,
-			}
-			ratRestrictions.List = append(ratRestrictions.List, item)
-		}
+		plmn := ngapConvert.PlmnIdToNgap(ue.PlmnId)
+		restriction := ngapConvert.RATRestrictionInformationToNgap(
+			ue.AccessAndMobilitySubscriptionData.RatRestrictions...)
+		ratRestrictions.List = append(ratRestrictions.List, ngapIE.RATRestrictionsItem{
+			PLMNIdentity:              &plmn,
+			RATRestrictionInformation: &restriction,
+		})
 	}
 
 	if ue.AccessAndMobilitySubscriptionData != nil && len(ue.AccessAndMobilitySubscriptionData.ForbiddenAreas) > 0 {
