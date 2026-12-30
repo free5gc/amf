@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 
@@ -44,6 +45,8 @@ type AmfRan struct {
 type SupportedTAI struct {
 	Tai        models.Tai
 	SNssaiList []models.Snssai
+	// NR satellite RAT type of the TA, "" when the gNB did not indicate one (TS 38.413 RAT Information)
+	RatType models.RatType
 }
 
 func NewSupportedTAI() (tai SupportedTAI) {
@@ -258,14 +261,14 @@ func (ran *AmfRan) RanID() string {
 	}
 }
 
-func (ran *AmfRan) UeRatType() models.RatType {
+func (ran *AmfRan) UeRatType(tai models.Tai) models.RatType {
 	// In TS 23.501 5.3.2.3
 	// For 3GPP access the AMF determines the RAT type the UE is camping on based
 	// on the Global RAN Node IDs associated with the N2 interface and
 	// additionally the Tracking Area indicated by NG-RAN
 	switch ran.RanPresent {
 	case RanPresentGNbId:
-		return models.RatType_NR
+		return ran.nrRatType(tai)
 	case RanPresentNgeNbId:
 		return models.RatType_NR
 	case RanPresentN3IwfId:
@@ -279,4 +282,14 @@ func (ran *AmfRan) UeRatType() models.RatType {
 	default:
 		return models.RatType_NR
 	}
+}
+
+// nrRatType returns the NR satellite RAT type of the TA the gNB serves the UE in (TS 23.501 5.4.10), or NR.
+func (ran *AmfRan) nrRatType(tai models.Tai) models.RatType {
+	for i := range ran.SupportedTAList {
+		if ran.SupportedTAList[i].RatType != "" && reflect.DeepEqual(ran.SupportedTAList[i].Tai, tai) {
+			return ran.SupportedTAList[i].RatType
+		}
+	}
+	return models.RatType_NR
 }

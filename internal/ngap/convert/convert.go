@@ -194,6 +194,29 @@ func UEAmbrToInt64(value string) int64 {
 	return int64(number * units[parts[1]])
 }
 
+// SupportedTAItemRatType returns the NR satellite RAT type the gNB indicates for a supported TA, or "".
+func SupportedTAItemRatType(item *ie.SupportedTAItem) models.RatType {
+	if item.IEExtensions == nil {
+		return ""
+	}
+	for _, ext := range item.IEExtensions.List {
+		if ext.RATInformation == nil {
+			continue
+		}
+		switch ext.RATInformation.Value {
+		case ie.RATInformationPresentNRLEO:
+			return models.RatType_NR_LEO
+		case ie.RATInformationPresentNRMEO:
+			return models.RatType_NR_MEO
+		case ie.RATInformationPresentNRGEO:
+			return models.RatType_NR_GEO
+		case ie.RATInformationPresentNROTHERSAT:
+			return models.RatType_NR_OTHER_SAT
+		}
+	}
+	return ""
+}
+
 func RATRestrictionInformationToNgap(value models.RatType) ie.RATRestrictionInformation {
 	result := ie.RATRestrictionInformation{Value: aper.BitString{BitLength: 8}}
 	switch value {

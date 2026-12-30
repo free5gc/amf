@@ -5,6 +5,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/free5gc/ngap/aper"
+	"github.com/free5gc/ngap/ie"
+	"github.com/free5gc/ngap/message"
 	"github.com/free5gc/openapi/models"
 )
 
@@ -67,4 +70,72 @@ func TestTraceDataToNgap(t *testing.T) {
 	require.NotNil(t, trace.InterfacesToTrace)
 	require.NotNil(t, trace.TraceDepth)
 	require.NotNil(t, trace.TraceCollectionEntityIPAddress)
+}
+
+func satelliteTAItem(rat ...aper.Enumerated) *ie.SupportedTAItem {
+	item := &ie.SupportedTAItem{
+		TAC: &ie.TAC{Value: aper.OctetString{0x00, 0x00, 0x02}},
+		BroadcastPLMNList: &ie.BroadcastPLMNList{List: []ie.BroadcastPLMNItem{{
+			PLMNIdentity: &ie.PLMNIdentity{Value: aper.OctetString{0x02, 0xf8, 0x39}},
+			TAISliceSupportList: &ie.SliceSupportList{List: []ie.SliceSupportItem{{
+				SNSSAI: &ie.SNSSAI{SST: &ie.SST{Value: aper.OctetString{0x01}}},
+			}}},
+		}}},
+	}
+	if len(rat) > 0 {
+		item.IEExtensions = &ie.ProtocolExtensionContainerSupportedTAItemExtIEs{}
+		for _, r := range rat {
+			item.IEExtensions.List = append(item.IEExtensions.List, ie.SupportedTAItemExtIEs{
+				Id:             &ie.ProtocolExtensionID{Value: ie.ProtocolIEIDRATInformation},
+				Criticality:    &ie.Criticality{Value: ie.CriticalityPresentIgnore},
+				RATInformation: &ie.RATInformation{Value: r},
+			})
+		}
+	}
+	return item
+}
+
+func TestSupportedTAItemRatType(t *testing.T) {
+	tests := []struct {
+		name string
+		item *ie.SupportedTAItem
+		want models.RatType
+	}{
+		{"no extensions", satelliteTAItem(), ""},
+		{"unlicensed is not a satellite RAT", satelliteTAItem(ie.RATInformationPresentUnlicensed), ""},
+		{"NB-IoT is not an NR satellite RAT", satelliteTAItem(ie.RATInformationPresentNbIoT), ""},
+		{"LEO", satelliteTAItem(ie.RATInformationPresentNRLEO), models.RatType_NR_LEO},
+		{"MEO", satelliteTAItem(ie.RATInformationPresentNRMEO), models.RatType_NR_MEO},
+		{"GEO", satelliteTAItem(ie.RATInformationPresentNRGEO), models.RatType_NR_GEO},
+		{"other satellite", satelliteTAItem(ie.RATInformationPresentNROTHERSAT), models.RatType_NR_OTHER_SAT},
+		{"satellite after another indication", satelliteTAItem(ie.RATInformationPresentUnlicensed,
+			ie.RATInformationPresentNRGEO), models.RatType_NR_GEO},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, SupportedTAItemRatType(tt.item))
+		})
+	}
+}
+
+// The RAT Information of an NG SETUP REQUEST decoded from the wire reaches SupportedTAItemRatType.
+func TestSupportedTAItemRatTypeFromNGSetupRequest(t *testing.T) {
+	request := &message.NGSetupRequest{
+		GlobalRANNodeID: &ie.GlobalRANNodeID{Choice: &ie.GlobalGNBID{
+			PLMNIdentity: &ie.PLMNIdentity{Value: aper.OctetString{0x02, 0xf8, 0x39}},
+			GNBID: &ie.GNBID{Choice: &ie.GNBIDForGNBID{
+				Value: aper.BitString{Bytes: []byte{0x00, 0x01, 0x02}, BitLength: 24},
+			}},
+		}},
+		SupportedTAList:  &ie.SupportedTAList{List: []ie.SupportedTAItem{*satelliteTAItem(ie.RATInformationPresentNRGEO)}},
+		DefaultPagingDRX: &ie.PagingDRX{Value: ie.PagingDRXPresentV128},
+	}
+	encoded, err := request.MarshalBinary()
+	require.NoError(t, err)
+	parsed, err := message.Parse(encoded)
+	require.NoError(t, err)
+	got, ok := parsed.(*message.NGSetupRequest)
+	require.True(t, ok)
+	require.Len(t, got.SupportedTAList.List, 1)
+	require.Equal(t, models.RatType_NR_GEO, SupportedTAItemRatType(&got.SupportedTAList.List[0]))
 }
