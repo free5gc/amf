@@ -1006,6 +1006,32 @@ func ratRestricted(ue *context.AmfUe) bool {
 	return slices.Contains(ue.AccessAndMobilitySubscriptionData.RatRestrictions, ue.RatType)
 }
 
+// ntnLocationNotAllowed acts only on a location the RAN derived (TS 23.501 clause 5.4.11.4).
+func ntnLocationNotAllowed(ue *context.AmfUe, anType models.AccessType) bool {
+	ranUe := ue.GetRanUe(anType)
+	if ranUe == nil || ranUe.Ran == nil || !isNRSatellite(ranUe.Ran.UeRatType(ranUe.Tai)) {
+		return false
+	}
+	return context.GetSelf().PlmnNotAllowedAtUeLocation(ranUe.NTNUeLocationTai())
+}
+
+func isNRSatellite(ratType models.RatType) bool {
+	switch ratType {
+	case models.RatType_NR_LEO, models.RatType_NR_MEO, models.RatType_NR_GEO, models.RatType_NR_OTHER_SAT:
+		return true
+	default:
+		return false
+	}
+}
+
+func rejectNTNLocation(ue *context.AmfUe, anType models.AccessType) error {
+	if !ntnLocationNotAllowed(ue, anType) {
+		return nil
+	}
+	gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_PLMNNotAllowed_UELocation, "")
+	return fmt.Errorf("PLMN is not allowed to operate at the UE location")
+}
+
 func rejectRestrictedRat(ue *context.AmfUe, anType models.AccessType) error {
 	if !ratRestricted(ue) {
 		return nil
@@ -1086,6 +1112,9 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 	}
 
 	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
+	}
+	if err := rejectNTNLocation(ue, anType); err != nil {
 		return err
 	}
 
@@ -1229,6 +1258,9 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 	}
 
 	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
+	}
+	if err := rejectNTNLocation(ue, anType); err != nil {
 		return err
 	}
 
@@ -2283,6 +2315,13 @@ func HandleServiceRequest(ue *context.AmfUe, anType models.AccessType,
 	if ranUe != nil {
 		ue.Location = ranUe.Location
 		ue.Tai = ranUe.Tai
+	}
+	if ntnLocationNotAllowed(ue, anType) {
+		ue.GmmLog.Warnln("Service Request rejected: PLMN is not allowed to operate at the UE location")
+		gmm_message.SendServiceReject(ranUe, nil, ie.Cause5GMM_PLMNNotAllowed_UELocation)
+		ngap_message.SendUEContextReleaseCommand(ranUe,
+			context.UeContextN2NormalRelease, ngap_message.CauseChoiceNas, ngapType.CauseNasPresentNormalRelease)
+		return nil
 	}
 	// Check TAI
 	if !context.InTaiList(ue.Tai, amfSelf.SupportTaiLists) {
