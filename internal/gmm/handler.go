@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,14 @@ func transport5GSMMessage(ue *context.AmfUe, anType models.AccessType,
 		}
 	} else {
 		return errors.New("PDU Session ID is nil")
+	}
+
+	// No session is set up where the PLMN may not operate (TS 23.501 5.4.11.4); release messages carry no request type.
+	if ulNasTransport.ReqType != nil && ntnLocationNotAllowed(ue, anType) {
+		ue.GmmLog.Warnf("PDU Session ID[%d] refused: PLMN is not allowed to operate at the UE location", pduSessionID)
+		gmm_message.SendDLNASTransport(ue.GetRanUe(anType), ie.PayloadCntrType_N1SMInfo,
+			smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
+		return nil
 	}
 
 	// case 1): looks up a PDU session routing context for the UE and the PDU session ID IE in case the Old PDU
@@ -569,7 +578,7 @@ func HandleRegistrationRequest(ue *context.AmfUe, anType models.AccessType, proc
 		if ranUe.Ran != nil {
 			// ue.Ratype TS 23.502 4.2.2.1
 			// The AMF determines Access Type and RAT Type as defined in clause 5.3.2.3 of TS 23.501 .
-			ue.RatType = ranUe.Ran.UeRatType()
+			ue.RatType = ranUe.Ran.UeRatType(ranUe.Tai)
 		}
 	}
 
@@ -997,6 +1006,48 @@ func terminateReplacedAMPolicyAssociation(ue *context.AmfUe, anType models.Acces
 
 // HandleInitialRegistration runs with RegistrationMu held, without holding the
 // general UE lock across external NF calls.
+// ratRestricted reports whether the subscriber's RAT restrictions cover the RAT type the UE is served in.
+func ratRestricted(ue *context.AmfUe) bool {
+	if ue.AccessAndMobilitySubscriptionData == nil {
+		return false
+	}
+	return slices.Contains(ue.AccessAndMobilitySubscriptionData.RatRestrictions, ue.RatType)
+}
+
+// ntnLocationNotAllowed acts only on a location the RAN derived (TS 23.501 clause 5.4.11.4).
+func ntnLocationNotAllowed(ue *context.AmfUe, anType models.AccessType) bool {
+	ranUe := ue.GetRanUe(anType)
+	if ranUe == nil || ranUe.Ran == nil || !isNRSatellite(ranUe.Ran.UeRatType(ranUe.Tai)) {
+		return false
+	}
+	return context.GetSelf().PlmnNotAllowedAtUeLocation(ranUe.NTNUeLocationTai())
+}
+
+func isNRSatellite(ratType models.RatType) bool {
+	switch ratType {
+	case models.RatType_NR_LEO, models.RatType_NR_MEO, models.RatType_NR_GEO, models.RatType_NR_OTHER_SAT:
+		return true
+	default:
+		return false
+	}
+}
+
+func rejectNTNLocation(ue *context.AmfUe, anType models.AccessType) error {
+	if !ntnLocationNotAllowed(ue, anType) {
+		return nil
+	}
+	gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_PLMNNotAllowed_UELocation, "")
+	return fmt.Errorf("PLMN is not allowed to operate at the UE location")
+}
+
+func rejectRestrictedRat(ue *context.AmfUe, anType models.AccessType) error {
+	if !ratRestricted(ue) {
+		return nil
+	}
+	gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_5GSSvcNotAllowed, "")
+	return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType)
+}
+
 func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) error {
 	ue.GmmLog.Infoln("Handle InitialRegistration")
 
@@ -1068,13 +1119,11 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 		}
 	}
 
-	if ue.AccessAndMobilitySubscriptionData != nil {
-		for _, restrictedRat := range ue.AccessAndMobilitySubscriptionData.RatRestrictions {
-			if ue.RatType == restrictedRat {
-				gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_5GSSvcNotAllowed, "")
-				return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType)
-			}
-		}
+	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
+	}
+	if err := rejectNTNLocation(ue, anType); err != nil {
+		return err
 	}
 
 	terminateReplacedAMPolicyAssociation(ue, anType)
@@ -1214,6 +1263,13 @@ func HandleMobilityAndPeriodicRegistrationUpdating(ue *context.AmfUe, anType mod
 			gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_PLMNNotAllowed, "")
 			return errors.Wrap(err, "communicateWithUDM failed")
 		}
+	}
+
+	if err := rejectRestrictedRat(ue, anType); err != nil {
+		return err
+	}
+	if err := rejectNTNLocation(ue, anType); err != nil {
+		return err
 	}
 
 	var reactivationResult *[psiArraySize]bool
@@ -2267,6 +2323,13 @@ func HandleServiceRequest(ue *context.AmfUe, anType models.AccessType,
 	if ranUe != nil {
 		ue.Location = ranUe.Location
 		ue.Tai = ranUe.Tai
+	}
+	if ntnLocationNotAllowed(ue, anType) {
+		ue.GmmLog.Warnln("Service Request rejected: PLMN is not allowed to operate at the UE location")
+		gmm_message.SendServiceReject(ranUe, nil, ie.Cause5GMM_PLMNNotAllowed_UELocation)
+		ngap_message.SendUEContextReleaseCommand(ranUe,
+			context.UeContextN2NormalRelease, ngap_message.CauseChoiceNas, ngapType.CauseNasPresentNormalRelease)
+		return nil
 	}
 	// Check TAI
 	if !context.InTaiList(ue.Tai, amfSelf.SupportTaiLists) {

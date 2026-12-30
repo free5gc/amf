@@ -62,6 +62,7 @@ type AMFContext struct {
 	AmfRanPool                   sync.Map                // map[net.Conn]*AmfRan
 	LadnPool                     map[string]factory.Ladn // dnn as key
 	SupportTaiLists              []models.Tai
+	NtnNotAllowedLocations       []models.Tai // TACs where the PLMN may not operate, see PlmnNotAllowedAtUeLocation
 	ServedGuamiList              []models.Guami
 	PlmnSupportList              []factory.PlmnSupportItem
 	RelativeCapacity             int64
@@ -136,6 +137,7 @@ func InitAmfContext(context *AMFContext) {
 	context.InitNFService(config.GetServiceNameList(), config.GetVersion())
 	context.ServedGuamiList = configuration.ServedGumaiList
 	context.SupportTaiLists = configuration.SupportTAIList
+	context.NtnNotAllowedLocations = configuration.NtnNotAllowedLocationList
 	context.PlmnSupportList = configuration.PlmnSupportList
 	context.SupportDnnLists = configuration.SupportDnnList
 	for _, ladn := range configuration.SupportLadnList {
@@ -305,6 +307,20 @@ func (context *AMFContext) AllocateRegistrationArea(ue *AmfUe, anType models.Acc
 		if reflect.DeepEqual(supportTai, ue.Tai) {
 			ue.RegistrationArea[anType] = append(ue.RegistrationArea[anType], supportTai)
 			break
+		}
+	}
+	context.addNTNBroadcastTais(ue, anType)
+}
+
+// addNTNBroadcastTais keeps a moving NR-NTN cell's supported TAIs in the registration area (TS 23.501 5.4.11.7).
+func (context *AMFContext) addNTNBroadcastTais(ue *AmfUe, anType models.AccessType) {
+	ranUe := ue.GetRanUe(anType)
+	if ranUe == nil {
+		return
+	}
+	for _, tai := range ranUe.NTNBroadcastTais() {
+		if InTaiList(tai, context.SupportTaiLists) && !InTaiList(tai, ue.RegistrationArea[anType]) {
+			ue.RegistrationArea[anType] = append(ue.RegistrationArea[anType], tai)
 		}
 	}
 }

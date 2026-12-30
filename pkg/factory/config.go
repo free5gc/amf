@@ -116,6 +116,9 @@ type Configuration struct {
 	// NfHeartBeatTimer is the fallback heartbeat interval in seconds, from 1 to
 	// 3600 as the NRF accepts. The interval the NRF assigns always wins.
 	NfHeartBeatTimer int32 `yaml:"nfHeartBeatTimer,omitempty" valid:"optional,range(1|3600)"`
+
+	// TACs, matched against the RAN-derived UE location over NR-NTN, where the PLMN may not operate (TS 23.501 5.4.11.4).
+	NtnNotAllowedLocationList []models.Tai `yaml:"ntnNotAllowedLocationList,omitempty" valid:"optional"`
 }
 
 type Logger struct {
@@ -233,6 +236,14 @@ func (c *Configuration) validate() (bool, error) {
 		}
 		if len(errs) > 0 {
 			return false, error(errs)
+		}
+	}
+
+	for _, v := range c.NtnNotAllowedLocationList {
+		if v.PlmnId == nil || !govalidator.StringMatches(v.PlmnId.Mcc, "^[0-9]{3}$") ||
+			!govalidator.StringMatches(v.PlmnId.Mnc, "^[0-9]{2,3}$") ||
+			!govalidator.StringMatches(v.Tac, "^[A-Fa-f0-9]{6}$") {
+			return false, fmt.Errorf("invalid ntnNotAllowedLocationList entry: %+v", v)
 		}
 	}
 
