@@ -127,3 +127,19 @@ func TestNasRequestsRejectedAtNotAllowedLocation(t *testing.T) {
 		})
 	}
 }
+
+func TestPduSessionRefusedAtNotAllowedLocation(t *testing.T) {
+	ue, conn := newNtnTestUe(t, models.RatType_NR_GEO, 0x0a)
+
+	require.NoError(t, transport5GSMMessage(ue, ntnTestAnType, &nasMessage.ULNASTransport{
+		PayloadCntr: &ie.PayloadCntr{Contents: []byte{0x2e, 0x05, 0x01, 0xc1}},
+		PDUSessID:   &ie.PDUSessId2{Value: 5},
+		ReqType:     &ie.ReqType{Value: ie.ReqType_InitialReq},
+	}))
+
+	sent := pagingTestNas(t, conn.MsgList)
+	require.Len(t, sent, 1)
+	transport, ok := sent[0].(*nasMessage.DLNASTransport)
+	require.True(t, ok, "unexpected message %T", sent[0])
+	require.Equal(t, ie.Cause5GMM_PayloadWasNotForwarded, transport.Cause5GMM.Value)
+}

@@ -113,6 +113,14 @@ func transport5GSMMessage(ue *context.AmfUe, anType models.AccessType,
 		return errors.New("PDU Session ID is nil")
 	}
 
+	// No session is set up where the PLMN may not operate (TS 23.501 5.4.11.4); release messages carry no request type.
+	if ulNasTransport.ReqType != nil && ntnLocationNotAllowed(ue, anType) {
+		ue.GmmLog.Warnf("PDU Session ID[%d] refused: PLMN is not allowed to operate at the UE location", pduSessionID)
+		gmm_message.SendDLNASTransport(ue.GetRanUe(anType), ie.PayloadCntrType_N1SMInfo,
+			smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
+		return nil
+	}
+
 	// case 1): looks up a PDU session routing context for the UE and the PDU session ID IE in case the Old PDU
 	// session ID IE is not included
 	if ulNasTransport.OldPDUSessID == nil {
