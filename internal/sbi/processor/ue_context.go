@@ -119,7 +119,10 @@ func (p *Processor) CreateUEContextProcedure(
 	ue.AusfGroupId = ueContextCreateData.UeContext.AusfGroupId
 	// ueContextCreateData.UeContext.HpcfId
 	if len(ueContextCreateData.UeContext.RestrictedRatList) > 0 {
-		ue.RatType = ueContextCreateData.UeContext.RestrictedRatList[0] // minItem = -1
+		if ue.AccessAndMobilitySubscriptionData == nil {
+			ue.AccessAndMobilitySubscriptionData = new(models.Udm_SDM_AccessAndMobilitySubscriptionData)
+		}
+		ue.AccessAndMobilitySubscriptionData.RatRestrictions = ueContextCreateData.UeContext.RestrictedRatList
 	} else {
 		logger.CtxLog.Debugf("ueContextCreateData.UeContext.RestrictedRatList is empty")
 	}
