@@ -316,6 +316,15 @@ func (p *Processor) N1MessageNotifyProcedure(n1MessageNotify models.N1MessageNot
 	amfSelf := context.GetSelf()
 
 	// TS 29.518 6.1.6.2.20
+	if n1MessageNotify.JsonData == nil || n1MessageNotify.BinaryDataN1Message == nil ||
+		len(n1MessageNotify.BinaryDataN1Message.Content) == 0 {
+		return &models.ProblemDetails{
+			Status: http.StatusBadRequest,
+			Cause:  "MANDATORY_IE_MISSING",
+			Detail: "Missing JSON or binaryDataN1Message in N1 message notification",
+		}
+	}
+
 	registrationCtxtContainer := n1MessageNotify.JsonData.RegistrationCtxtContainer
 	if registrationCtxtContainer == nil || registrationCtxtContainer.UeContext == nil ||
 		registrationCtxtContainer.RanNodeId == nil || registrationCtxtContainer.UserLocation == nil ||
