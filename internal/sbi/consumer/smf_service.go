@@ -1,7 +1,9 @@
 package consumer
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -635,6 +637,15 @@ func (s *nsmfService) SendReleaseSmContextRequest(ue *amf_context.AmfUe, smConte
 		}
 	}
 	return detail, err
+}
+
+// SmContextNotFound reports whether the SMF answered a request on an SM context that it has no such
+// context (404 CONTEXT_NOT_FOUND, TS 29.502 6.1.7.3). The HTTP status is taken from err: free5GC's SMF
+// answers with an SmContextUpdateError, which decodes into a ProblemDetails without status and cause.
+func SmContextNotFound(problemDetails *models.ProblemDetails, err error) bool {
+	var apiErr openapi.GenericOpenAPIError
+	return errors.As(err, &apiErr) && apiErr.ErrorStatus == http.StatusNotFound && problemDetails != nil &&
+		(problemDetails.Cause == "" || problemDetails.Cause == "CONTEXT_NOT_FOUND")
 }
 
 func (s *nsmfService) buildReleaseSmContextRequest(
