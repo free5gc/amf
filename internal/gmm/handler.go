@@ -2385,14 +2385,11 @@ func HandleServiceRequest(ue *context.AmfUe, anType models.AccessType,
 	}
 
 	// This spelling is the name exported by the NAS API.
-	if serviceType == uint8(ie.SvcType_Signalling) { //nolint:misspell
-		err := gmm_message.SendServiceAccept(ue, anType, cxtList, pduStatusResult, nil, nil, nil)
-		return err
-	}
+	signaling := serviceType == uint8(ie.SvcType_Signalling) //nolint:misspell
 
 	var N1N2ReqData *models.Amf_Comm_N1N2MessageTransferReqData
 	var n1Msg, n2Info []byte
-	if ue.N1N2Message != nil {
+	if !signaling && ue.N1N2Message != nil {
 		N1N2ReqData = ue.N1N2Message.Request.JsonData
 		n1Msg = relatedContentBytes(ue.N1N2Message.Request.BinaryDataN1Message)
 		n2Info = relatedContentBytes(ue.N1N2Message.Request.BinaryDataN2Information)
@@ -2413,6 +2410,12 @@ func HandleServiceRequest(ue *context.AmfUe, anType models.AccessType,
 		}
 		errPduSessionId, errCause = reactivatePendingULDataPDUSession(ue, anType, serviceType, &uplinkDataPsi,
 			dlPduSessionId, &cxtList, reactivationResult, errPduSessionId, errCause)
+	}
+
+	// TS 24.501 5.6.1.4.1 also applies to uplink data status sent with signaling.
+	if signaling {
+		return gmm_message.SendServiceAccept(ue, anType, cxtList, pduStatusResult,
+			reactivationResult, errPduSessionId, errCause)
 	}
 
 	switch serviceType {
