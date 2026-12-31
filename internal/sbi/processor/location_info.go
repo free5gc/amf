@@ -61,7 +61,7 @@ func (p *Processor) ProvideLocationInfoProcedure(requestLocInfo models.Amf_Loc_R
 	}
 
 	if requestLocInfo.ReqRatType {
-		provideLocInfo.RatType = ue.RatType
+		provideLocInfo.RatType = ue.RatType[anType]
 	}
 
 	if requestLocInfo.ReqTimeZone {

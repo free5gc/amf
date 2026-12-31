@@ -413,7 +413,7 @@ func (s *nudmService) UeCmRegistration(
 			AmfInstanceId:          amfSelf.NfId,
 			InitialRegistrationInd: initialRegistrationInd,
 			Guami:                  &amfSelf.ServedGuamiList[0],
-			RatType:                ue.RatType,
+			RatType:                ue.RatType[accessType],
 			DeregCallbackUri:       deregCallbackUri,
 			// TODO: not support Homogenous Support of IMS Voice over PS Sessions this stage
 			ImsVoPs: models.Udm_UECM_ImsVoPs_HOMOGENEOUS_NON_SUPPORT,
@@ -457,7 +457,7 @@ func (s *nudmService) UeCmRegistration(
 		registrationData := models.Udm_UECM_AmfNon3GppAccessRegistration{
 			AmfInstanceId:    amfSelf.NfId,
 			Guami:            &amfSelf.ServedGuamiList[0],
-			RatType:          ue.RatType,
+			RatType:          ue.RatType[accessType],
 			DeregCallbackUri: deregCallbackUri,
 		}
 
