@@ -55,7 +55,7 @@ func (p *Processor) ProvideDomainSelectionInfoProcedure(ueContextID string, info
 		ranUe := ue.GetRanUe(anType)
 		ueContextInfo.AccessType = anType
 		ueContextInfo.LastActTime = ranUe.LastActTime
-		ueContextInfo.RatType = ue.RatType
+		ueContextInfo.RatType = ue.RatType[anType]
 		ueContextInfo.SupportedFeatures = ranUe.SupportedFeatures
 		ueContextInfo.SupportVoPS = ranUe.SupportVoPS
 		ueContextInfo.SupportVoPSn3gpp = ranUe.SupportVoPSn3gpp

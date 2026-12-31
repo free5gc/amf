@@ -270,9 +270,7 @@ func (s *nsmfService) buildCreateSmContextRequest(ue *amf_context.AmfUe, smConte
 	smContextCreateData.N1SmMsg = new(models.RefToBinaryData)
 	smContextCreateData.N1SmMsg.ContentId = "n1SmMsg"
 	smContextCreateData.AnType = smContext.AccessType()
-	if ue.RatType != "" {
-		smContextCreateData.RatType = ue.RatType
-	}
+	smContextCreateData.RatType = ue.RatType[smContextCreateData.AnType]
 	smContextCreateData.UeLocation = &ue.Location
 	smContextCreateData.UeTimeZone = ue.TimeZone
 	smContextCreateData.SmContextStatusUri = context.GetIPv4Uri() + factory.AmfCallbackResUriPrefix + "/smContextStatus/" +

@@ -98,7 +98,7 @@ type AmfUe struct {
 	EBI                    int32
 	EventSubscriptionsInfo map[string]*AmfUeEventSubscription
 	/* User Location */
-	RatType                  models.RatType
+	RatType                  map[models.AccessType]models.RatType
 	Location                 models.UserLocation
 	Tai                      models.Tai
 	LocationChanged          bool
@@ -321,6 +321,7 @@ func (ue *AmfUe) init() {
 	ue.UnauthenticatedSupi = true
 	ue.EventSubscriptionsInfo = make(map[string]*AmfUeEventSubscription)
 	ue.RanUe = make(map[models.AccessType]*RanUe)
+	ue.RatType = make(map[models.AccessType]models.RatType)
 	ue.RegistrationArea = make(map[models.AccessType][]models.Tai)
 	ue.AllowedNssai = make(map[models.AccessType][]models.Nssf_NSSel_AllowedSnssai)
 	ue.N1N2MessageIDGenerator = idgenerator.NewGenerator(1, 2147483647)

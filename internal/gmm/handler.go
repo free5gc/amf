@@ -569,7 +569,7 @@ func HandleRegistrationRequest(ue *context.AmfUe, anType models.AccessType, proc
 		if ranUe.Ran != nil {
 			// ue.Ratype TS 23.502 4.2.2.1
 			// The AMF determines Access Type and RAT Type as defined in clause 5.3.2.3 of TS 23.501 .
-			ue.RatType = ranUe.Ran.UeRatType()
+			ue.RatType[anType] = ranUe.Ran.UeRatType()
 		}
 	}
 
@@ -909,7 +909,7 @@ func continueOnStoredContext(ue *context.AmfUe, anType models.AccessType) bool {
 	storedUe.IdentityTypeUsedForRegistration = ue.IdentityTypeUsedForRegistration
 	storedUe.Location = ue.Location
 	storedUe.Tai = ue.Tai
-	storedUe.RatType = ue.RatType
+	storedUe.RatType[anType] = ue.RatType[anType]
 	storedUe.SetOnGoing(anType, &context.OnGoing{Procedure: context.OnGoingProcedureRegistration})
 	storedUe.StopT3513()
 	storedUe.StopT3565()
@@ -1070,9 +1070,9 @@ func HandleInitialRegistration(ue *context.AmfUe, anType models.AccessType) erro
 
 	if ue.AccessAndMobilitySubscriptionData != nil {
 		for _, restrictedRat := range ue.AccessAndMobilitySubscriptionData.RatRestrictions {
-			if ue.RatType == restrictedRat {
+			if ue.RatType[anType] == restrictedRat {
 				gmm_message.SendRegistrationReject(ue.GetRanUe(anType), ie.Cause5GMM_5GSSvcNotAllowed, "")
-				return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType)
+				return fmt.Errorf("RAT type %s is restricted for this subscriber", ue.RatType[anType])
 			}
 		}
 	}
