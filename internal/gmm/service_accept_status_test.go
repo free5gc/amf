@@ -88,6 +88,30 @@ func TestSignalingServiceRequestReleasesInactivePDUSession(t *testing.T) {
 	require.Equal(t, [16]bool{}, accept.PDUSessStatus.PSI)
 }
 
+func TestSignalingUplinkDataStatus(t *testing.T) {
+	ue, conn, requests := newServiceStatusTestUe(t)
+	ue.Tai = gutiTestTai
+	ue.GetRanUe(models.AccessType_3_GPP_ACCESS).Ran.SupportedTAList = []context.SupportedTAI{{
+		Tai: gutiTestTai, SNssaiList: []models.Snssai{nssaiTestServed},
+	}}
+	sm, ok := ue.SmContextFindByPDUSessionID(5)
+	require.True(t, ok)
+	sm.SetSnssai(nssaiTestServed)
+	req := serviceStatusTestRequest(t, ie.SvcType_Signalling) //nolint:misspell
+	req.NASMsgCntr = nil
+	req.UplinkDataStatus = &ie.UplinkDataStatus{Psi: ie.Psi{PSI: [16]bool{5: true}}}
+	contents, err := nasMessage.Marshal(req, nil, nasMessage.SecHdrTypePlainNas)
+	require.NoError(t, err)
+	req.UplinkDataStatus = nil
+	req.NASMsgCntr = &ie.NASMsgCntr{Contents: contents}
+	require.NoError(t, HandleServiceRequest(ue, models.AccessType_3_GPP_ACCESS, req))
+	require.Len(t, requests, 1)
+	require.Equal(t, "/nsmf-pdusession/v1/sm-contexts/3GPP_ACCESS/modify", <-requests)
+	accept, ok := pagingTestNas(t, conn.MsgList)[0].(*nasMessage.SvcAccept)
+	require.True(t, ok)
+	require.NotNil(t, accept.PDUSessReactivationResult)
+}
+
 // TS 24.501 5.6.1.5: the SERVICE REJECT of a request with a PDU session status has a PDU session status of the
 // sessions of the access type it is sent over that are active in the AMF, here session 5.
 func TestEmergencyServiceRejectPDUSessionStatusFromContainer(t *testing.T) {
