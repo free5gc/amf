@@ -119,6 +119,8 @@ func (s *nudmService) SDMGetAmData(ue *amf_context.AmfUe) (problemDetails *model
 		ue.AccessAndMobilitySubscriptionData = data.Udm_SDM_AccessAndMobilitySubscriptionData
 		if len(data.Udm_SDM_AccessAndMobilitySubscriptionData.Gpsis) > 0 {
 			ue.Gpsi = data.Udm_SDM_AccessAndMobilitySubscriptionData.Gpsis[0] // TODO: select GPSI
+		} else {
+			ue.Gpsi = ""
 		}
 	} else {
 		err = localErr
