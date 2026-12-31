@@ -12,6 +12,7 @@ import (
 	gmm_common "github.com/free5gc/amf/internal/gmm/common"
 	"github.com/free5gc/amf/internal/logger"
 	"github.com/free5gc/amf/internal/nas/nas_security"
+	"github.com/free5gc/amf/internal/sbi/consumer"
 	nas_message "github.com/free5gc/nas/message"
 	"github.com/free5gc/openapi"
 	"github.com/free5gc/openapi/mediatype/multipart"
@@ -606,7 +607,10 @@ func (p *Processor) HandleRegistrationStatusUpdateRequest(c *gin.Context,
 		c.Set(sbi.IN_PB_DETAILS_CTX_STR, problemDetails.Cause)
 		c.JSON(int(problemDetails.Status), problemDetails)
 	} else {
-		c.JSON(http.StatusOK, ueRegStatusUpdateRspData)
+		// regStatusTransferComplete is mandatory (TS 29.518 6.1.6.2.52), but the model omits it when false.
+		c.JSON(http.StatusOK, gin.H{
+			"regStatusTransferComplete": ueRegStatusUpdateRspData.RegStatusTransferComplete,
+		})
 	}
 }
 
@@ -638,7 +642,7 @@ func (p *Processor) RegistrationStatusUpdateProcedure(ueContextID string,
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
 
-	ueRegStatusUpdateRspData := new(models.Amf_Comm_UeRegStatusUpdateRspData)
+	ueRegStatusUpdateRspData := &models.Amf_Comm_UeRegStatusUpdateRspData{RegStatusTransferComplete: true}
 
 	if ueRegStatusUpdateReqData.TransferStatus == models.Amf_Comm_UeContextTransferStatus_TRANSFERRED {
 		// remove the individual ueContext resource and release any PDU session(s)
@@ -647,16 +651,26 @@ func (p *Processor) RegistrationStatusUpdateProcedure(ueContextID string,
 			causeAll := &context.CauseAll{
 				Cause: &cause,
 			}
+
 			smContext, okSmContextFindByPDUSessionID := ue.SmContextFindByPDUSessionID(pduSessionId)
 			if !okSmContextFindByPDUSessionID {
-				ue.ProducerLog.Errorf("SmContext[PDU Session ID:%d] not found", pduSessionId)
+				// Nothing is left to release, e.g. the session was released after the context transfer.
+				ue.ProducerLog.Warnf("SmContext[PDU Session ID:%d] not found", pduSessionId)
 				continue
 			}
+
 			problem, err := p.Consumer().SendReleaseSmContextRequest(ue, smContext, causeAll, "", nil)
-			if problem != nil {
-				logger.GmmLog.Errorf("Release SmContext[pduSessionId: %d] Failed Problem[%+v]", pduSessionId, problem)
-			} else if err != nil {
-				logger.GmmLog.Errorf("Release SmContext[pduSessionId: %d] Error[%v]", pduSessionId, err.Error())
+			switch {
+			// The SMF released the session.
+			case problem == nil && err == nil:
+			// The SMF has no such session, so there is nothing left to release. Not a failure.
+			case consumer.SmContextNotFound(problem, err):
+				ue.ProducerLog.Infof("SMF has no SmContext[pduSessionId: %d]", pduSessionId)
+			// The release failed. Report it, but still process the remaining sessions.
+			default:
+				ue.ProducerLog.Errorf("Release SmContext[pduSessionId: %d] failed: Problem[%+v] Error[%v]",
+					pduSessionId, problem, err)
+				ueRegStatusUpdateRspData.RegStatusTransferComplete = false
 			}
 		}
 
@@ -677,6 +691,5 @@ func (p *Processor) RegistrationStatusUpdateProcedure(ueContextID string,
 		logger.CommLog.Debug("[AMF] RegistrationStatusUpdate: NOT_TRANSFERRED")
 	}
 
-	ueRegStatusUpdateRspData.RegStatusTransferComplete = true
 	return ueRegStatusUpdateRspData, nil
 }
