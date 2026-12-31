@@ -225,6 +225,10 @@ func transport5GSMMessage(ue *context.AmfUe, anType models.AccessType,
 					gmm_message.SendDLNASTransport(ue.GetRanUe(anType), ie.PayloadCntrType_N1SMInfo,
 						smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
 				}
+			case ie.ReqType_Reserved:
+				// TS 24.501 7.3.2 c) 2): no matching PDU session.
+				gmm_message.SendDLNASTransport(ue.GetRanUe(anType), ie.PayloadCntrType_N1SMInfo,
+					smMessage, pduSessionID, ie.Cause5GMM_PayloadWasNotForwarded, nil, 0)
 			default:
 			}
 		}
